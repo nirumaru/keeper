@@ -17,14 +17,10 @@ const view = document.getElementById('view');
 const hint = document.getElementById('hint');
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const low = matchMedia('(pointer: coarse)').matches;
-if (!low) hint.textContent = 'Drag to look around, W A S D to walk, Esc for your pointer';
+if (!low) hint.textContent = 'Move the mouse to look, W A S D to walk, Shift to run, Esc for your pointer';
 
-// The pointer stays hidden until Esc; Esc again, or taking hold of the scene, hides it
+// The pointer stays hidden until Esc; Esc again, or a click, returns to the room
 const showPointer = (on) => document.body.classList.toggle('pointer', on);
-addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !e.repeat) showPointer();
-});
-view.addEventListener('pointerdown', () => showPointer(false));
 
 /** Light the room by what it looks like: photograph it from the middle and use that as its ambient light. */
 function gatherBounceLight(renderer, scene, passes) {
@@ -97,7 +93,9 @@ async function start() {
     inner: POOL_R + 0.65,
     outer: 9.55,
     drift: !calm,
-    onFirstInput: () => hint.classList.add('done'),
+    // Mouse look starts at once, so leave time to read
+    onFirstInput: () => setTimeout(() => hint.classList.add('done'), 5000),
+    onRelease: showPointer,
   });
 
   const best = Math.min(devicePixelRatio, low ? 1.5 : 1.75);

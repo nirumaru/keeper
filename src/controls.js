@@ -1,13 +1,24 @@
 import * as THREE from 'three';
 
 const EYE = 1.68;
+const WALK = 2.3;
+const RUN = 4.4;
+const SENSITIVITY = 0.0021; // radians per pixel of mouse travel
 const clamp = THREE.MathUtils.clamp;
 const KEYS = {
   KeyW: 'forward', KeyS: 'back', KeyA: 'left', KeyD: 'right',
+  ShiftLeft: 'run', ShiftRight: 'run',
   ArrowLeft: 'turnLeft', ArrowRight: 'turnRight', ArrowUp: 'lookUp', ArrowDown: 'lookDown',
 };
 
-/** Stand in the room: drag to look, scroll or pinch to zoom, W A S D to walk. */
+/**
+ * First-person controls. The mouse looks around with no button held, W A S D walks, Shift runs
+ * and the wheel zooms; on a touch screen, drag to look and pinch to zoom.
+ *
+ * Looking works from the first mouse movement. Browsers only allow the pointer to be captured
+ * after a key or a click, so the first of those captures it; until then, resting the pointer
+ * against the side of the window keeps the view turning. Esc gives the pointer back.
+ */
 export class LookControls {
   yaw = 0.1;
   pitch = 0.13;
@@ -15,14 +26,20 @@ export class LookControls {
   held = new Set();
   pointers = new Map();
   touched = false;
+  /** True while the pointer is showing and the mouse no longer steers. */
+  released = false;
+  edge = 0;
+  idle = 0;
 
-  constructor(camera, element, { solid, inner, outer, drift, onFirstInput }) {
-    Object.assign(this, { camera, element, solid, inner, outer, drift, onFirstInput });
+  constructor(camera, element, { solid, inner, outer, drift, onFirstInput, onRelease }) {
+    Object.assign(this, { camera, element, solid, inner, outer, drift, onFirstInput, onRelease });
     this.goal = { yaw: this.yaw, pitch: this.pitch, fov: this.fov };
     this.position = new THREE.Vector3(0.6, EYE, 7.9);
     this.velocity = new THREE.Vector3();
 
+    this.listenToMouse();
     element.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse') return;
       element.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, [e.clientX, e.clientY]);
     });
@@ -56,14 +73,66 @@ export class LookControls {
       e.preventDefault();
       this.held.add(KEYS[e.code]);
       this.wake();
+      if (!this.released) this.capture();
     });
     addEventListener('keyup', (e) => this.held.delete(KEYS[e.code]));
     addEventListener('blur', () => this.held.clear());
   }
 
+  listenToMouse() {
+    const { element } = this;
+    const locked = () => document.pointerLockElement === element;
+    let unlockedAt = -Infinity;
+
+    addEventListener('mousemove', (e) => {
+      if (this.released || e.sourceCapabilities?.firesTouchEvents) return;
+      const x = e.clientX / innerWidth;
+      this.edge = locked() ? 0 : x < 0.02 ? 1 : x > 0.98 ? -1 : 0;
+      // Some browsers report a wild jump as the pointer is captured
+      if (Math.abs(e.movementX) > 400 || Math.abs(e.movementY) > 400) return;
+      if (!e.movementX && !e.movementY) return;
+      const k = SENSITIVITY * (this.fov / 62);
+      this.goal.yaw -= e.movementX * k;
+      this.goal.pitch -= e.movementY * k;
+      this.wake();
+    });
+    document.documentElement.addEventListener('mouseleave', () => { this.edge = 0; });
+    element.addEventListener('mousedown', (e) => {
+      if (e.sourceCapabilities?.firesTouchEvents) return;
+      this.release(false);
+      this.capture();
+    });
+    // While the pointer is captured the browser may keep Esc to itself, so watch for both
+    addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.repeat || performance.now() - unlockedAt < 250) return;
+      const wasLocked = locked();
+      if (wasLocked) document.exitPointerLock();
+      this.release(wasLocked || !this.released);
+    });
+    document.addEventListener('pointerlockchange', () => {
+      if (locked()) { this.edge = 0; return; }
+      unlockedAt = performance.now();
+      // Switching to another window also ends the capture; only Esc should bring the pointer back
+      if (document.hasFocus()) this.release(true);
+    });
+  }
+
+  capture() {
+    if (document.pointerLockElement || !this.element.requestPointerLock) return;
+    // Refused for a moment after Esc; looking still works, and the next key tries again
+    Promise.resolve(this.element.requestPointerLock()).catch(() => {});
+  }
+
+  release(on) {
+    this.released = on;
+    this.edge = 0;
+    this.onRelease(on);
+  }
+
   wake() {
     if (this.touched) return;
     this.touched = true;
+    this.goal.yaw += this.idle; // carry on from wherever the idle drift had turned to
     this.onFirstInput();
   }
 
@@ -75,22 +144,21 @@ export class LookControls {
   update(dt, time) {
     const on = (k) => (this.held.has(k) ? 1 : 0);
     const g = this.goal;
-    g.yaw += (on('turnLeft') - on('turnRight')) * dt * 1.1;
+    g.yaw += (on('turnLeft') - on('turnRight') + this.edge) * dt * 1.5;
     g.pitch = clamp(g.pitch + (on('lookUp') - on('lookDown')) * dt * 0.9, -1.35, 1.5);
-    const idle = this.drift && !this.touched ? Math.sin(time * 0.07) * 0.16 : 0;
+    this.idle = this.drift && !this.touched ? Math.sin(time * 0.07) * 0.16 : 0;
     const ease = 1 - Math.exp(-dt * 9);
-    this.yaw += (g.yaw + idle - this.yaw) * ease;
-    this.pitch += (g.pitch - this.pitch) * ease;
+    // Just enough smoothing to hide uneven mouse reports
+    const aim = 1 - Math.exp(-dt * 32);
+    this.yaw += (g.yaw + this.idle - this.yaw) * aim;
+    this.pitch += (g.pitch - this.pitch) * aim;
     this.fov += (g.fov - this.fov) * ease;
-    // Keep the view where it is when the idle drift ends
-    if (idle && !this.touched) this.lastIdle = idle;
-    else if (this.lastIdle) { g.yaw += this.lastIdle; this.lastIdle = 0; }
 
     const f = on('forward') - on('back'), s = on('right') - on('left');
     const l = Math.hypot(f, s) || 1;
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
-    const speed = 1.9;
-    const go = 1 - Math.exp(-dt * 6);
+    const speed = on('run') ? RUN : WALK;
+    const go = 1 - Math.exp(-dt * 11);
     this.velocity.x += (((-sin * f + cos * s) / l) * speed - this.velocity.x) * go;
     this.velocity.z += (((-cos * f - sin * s) / l) * speed - this.velocity.z) * go;
     const p = this.position.addScaledVector(this.velocity, dt);
