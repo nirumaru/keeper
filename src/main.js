@@ -17,7 +17,14 @@ const view = document.getElementById('view');
 const hint = document.getElementById('hint');
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const low = matchMedia('(pointer: coarse)').matches;
-if (!low) hint.textContent = 'Drag to look around, W A S D to walk';
+if (!low) hint.textContent = 'Drag to look around, W A S D to walk, Esc for your pointer';
+
+// The pointer stays hidden until Esc; Esc again, or taking hold of the scene, hides it
+const showPointer = (on) => document.body.classList.toggle('pointer', on);
+addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !e.repeat) showPointer();
+});
+view.addEventListener('pointerdown', () => showPointer(false));
 
 /** Light the room by what it looks like: photograph it from the middle and use that as its ambient light. */
 function gatherBounceLight(renderer, scene, passes) {
@@ -167,5 +174,6 @@ async function start() {
 
 start().catch((error) => {
   console.error(error);
+  showPointer(true);
   hint.textContent = 'The library needs WebGL 2. Try another browser, or turn on hardware acceleration.';
 });

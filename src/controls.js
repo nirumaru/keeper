@@ -25,7 +25,6 @@ export class LookControls {
     element.addEventListener('pointerdown', (e) => {
       element.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, [e.clientX, e.clientY]);
-      element.classList.add('dragging');
     });
     element.addEventListener('pointermove', (e) => {
       const last = this.pointers.get(e.pointerId);
@@ -45,10 +44,7 @@ export class LookControls {
       }
       this.pointers.set(e.pointerId, now);
     });
-    const release = (e) => {
-      this.pointers.delete(e.pointerId);
-      if (!this.pointers.size) element.classList.remove('dragging');
-    };
+    const release = (e) => this.pointers.delete(e.pointerId);
     element.addEventListener('pointerup', release);
     element.addEventListener('pointercancel', release);
     element.addEventListener('wheel', (e) => {
