@@ -50,7 +50,16 @@ def textures():
             'C': unreal.TextureCompressionSettings.TC_BC7, 'N': unreal.TextureCompressionSettings.TC_NORMALMAP}.get(kind, unreal.TextureCompressionSettings.TC_MASKS))
         t.set_editor_property('lod_group', unreal.TextureGroup.TEXTUREGROUP_WORLD_NORMAL_MAP if kind == 'N' else unreal.TextureGroup.TEXTUREGROUP_WORLD)
         lib.save_loaded_asset(t)
+    sharpen()
     say(f'{len(files)} textures')
+
+
+def sharpen():
+    """Keeps every texture at full detail; streaming leaves these models blurry in the packaged game."""
+    for path in lib.list_assets('/Game/Textures'):
+        t = lib.load_asset(path)
+        t.set_editor_property('never_stream', True)
+        lib.save_loaded_asset(t)
 
 
 def meshes():
@@ -283,6 +292,14 @@ def visitor():
     gm = blueprint('BP_GameMode', unreal.GameModeBase)
     g = unreal.get_default_object(gm.generated_class())
     g.set_editor_property('default_pawn_class', bp.generated_class())
+    eye = blueprint('BP_Eye', unreal.PlayerCameraManager)
+    unreal.get_default_object(eye.generated_class()).set_editor_property('default_fov', 78.0)
+    who = blueprint('BP_Controller', unreal.PlayerController)
+    unreal.get_default_object(who.generated_class()).set_editor_property('player_camera_manager_class', eye.generated_class())
+    for b in (eye, who):
+        unreal.BlueprintEditorLibrary.compile_blueprint(b)
+        lib.save_loaded_asset(b)
+    g.set_editor_property('player_controller_class', who.generated_class())
     unreal.BlueprintEditorLibrary.compile_blueprint(gm)
     lib.save_loaded_asset(gm)
     say('visitor')
