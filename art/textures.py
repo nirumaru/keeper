@@ -1,0 +1,334 @@
+"""Computes every surface texture for the library. Usage: python textures.py [name ...]
+
+Noise is shaped in the frequency domain, so every texture tiles without a seam.
+Each surface gives <name>_C (colour), <name>_N (normal, DirectX) and <name>_R
+(red: crevices, green: roughness, blue: height).
+"""
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+OUT = Path(__file__).parent / 'out' / 'tex'
+N = 4096
+
+
+def spectrum(seed, slope=2.0, lo=1.0, hi=None, ax=1.0, ay=1.0, n=N):
+    """Tiling noise, mean 0 and deviation 1. Features are `ax`, `ay` times finer along x and y."""
+    rng = np.random.default_rng(seed)
+    f = np.fft.rfft2(rng.standard_normal((n, n), dtype=np.float32))
+    fx = np.fft.rfftfreq(n, 1 / n).astype(np.float32)[None, :] / ax
+    fy = np.fft.fftfreq(n, 1 / n).astype(np.float32)[:, None] / ay
+    q = np.sqrt(fx * fx + fy * fy)
+    g = np.maximum(q, 1e-3) ** (-slope / 2)
+    g *= 1 - np.exp(-((q / lo) ** 4))
+    if hi:
+        g *= np.exp(-((q / hi) ** 2))
+    g[0, 0] = 0
+    out = np.fft.irfft2(f * g, s=(n, n)).astype(np.float32)
+    return out / out.std()
+
+
+def warp(img, dx, dy):
+    """Moves an image by dx, dy pixels, wrapping at the edges."""
+    n = img.shape[0]
+    y, x = np.mgrid[0:n, 0:n].astype(np.float32)
+    return cv2.remap(img, np.mod(x + dx, n), np.mod(y + dy, n), cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+
+
+def smooth(a, b, x):
+    t = np.clip((x - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def rgb(*c):
+    return np.array(c, np.float32) / 255
+
+
+def mix(a, b, t):
+    return a + (b - a) * t[..., None]
+
+
+def blur(img, s):
+    k = int(s * 4) | 1
+    p = k
+    big = cv2.copyMakeBorder(img, p, p, p, p, cv2.BORDER_WRAP)
+    return cv2.GaussianBlur(big, (k, k), s)[p:-p, p:-p]
+
+
+def cells(seed, count, n=N):
+    """Distance to the nearest seed point, distance to the cell edge, and a random id. Tiles."""
+    rng = np.random.default_rng(seed)
+    g = int(np.sqrt(count))
+    s = n / g
+    gy, gx = np.mgrid[0:g, 0:g]
+    pts = np.stack([(gx + rng.random((g, g)) * 0.95) * s, (gy + rng.random((g, g)) * 0.95) * s], -1).astype(np.float32)
+    ids = rng.random((g, g)).astype(np.float32)
+    y, x = np.mgrid[0:n, 0:n].astype(np.float32)
+    cx, cy = (x // s).astype(np.int32), (y // s).astype(np.int32)
+    d1 = np.full((n, n), 1e9, np.float32)
+    d2 = d1.copy()
+    who = np.zeros((n, n), np.float32)
+    for oy in range(-1, 2):
+        for ox in range(-1, 2):
+            jx, jy = (cx + ox) % g, (cy + oy) % g
+            p = pts[jy, jx]
+            dx = p[..., 0] + ((cx + ox) - jx) * s - x
+            dy = p[..., 1] + ((cy + oy) - jy) * s - y
+            d = np.sqrt(dx * dx + dy * dy)
+            near = d < d1
+            d2 = np.where(near, d1, np.minimum(d2, d))
+            who = np.where(near, ids[jy, jx], who)
+            d1 = np.minimum(d1, d)
+    return d1 / s, (d2 - d1) / s, who
+
+
+def save(name, colour, height, rough, metres, relief):
+    """`relief` is how many millimetres one unit of height stands for."""
+    n = height.shape[0]
+    px = metres * 1000 / n
+    h = height * relief
+    dx = (np.roll(h, -1, 1) - np.roll(h, 1, 1)) / (2 * px)
+    dy = (np.roll(h, -1, 0) - np.roll(h, 1, 0)) / (2 * px)
+    nz = 1 / np.sqrt(dx * dx + dy * dy + 1)
+    normal = np.stack([-dx * nz, -dy * nz, nz], -1) * 0.5 + 0.5
+    hollow = blur(h, 14) - h
+    ao = np.clip(1 - np.maximum(hollow, 0) / (hollow.std() * 5 + 1e-6), 0.25, 1)
+    hh = (h - h.min()) / (np.ptp(h) + 1e-6)
+    to8 = lambda a: (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)
+    for suffix, img in (('C', colour), ('N', normal), ('R', np.stack([ao, rough, hh], -1))):
+        cv2.imwrite(str(OUT / f'{name}_{suffix}.png'), to8(img)[..., ::-1], [cv2.IMWRITE_PNG_COMPRESSION, 3])
+
+
+def vein(seed, lo, width, bend=120.0):
+    """Thin branching lines, where warped noise crosses zero."""
+    a = spectrum(seed, 5.4, lo)
+    a = warp(a, spectrum(seed + 1, 3.6, 2) * bend, spectrum(seed + 2, 3.6, 2) * bend)
+    gx, gy = np.gradient(a)
+    slope = blur(np.sqrt(gx * gx + gy * gy), 6) + 1e-4
+    return np.exp(-np.abs(a) / slope / width)
+
+
+def marble():
+    cloud = spectrum(11, 3.2, 1.5)
+    fine = spectrum(12, 1.4, 30)
+    crystal = spectrum(13, 0.4, 300, 1300)
+    gate = smooth(-0.6, 1.4, spectrum(14, 3.4, 1.5))
+    fray = spectrum(17, 1.8, 20)
+    v = np.clip((vein(20, 2, 7, 260) * gate + vein(30, 5, 3.5, 160) * 0.6 * smooth(-0.3, 1.2, cloud) + vein(40, 11, 2.2) * 0.35 * gate) * (0.8 + fray * 0.25), 0, 1)
+    halo = blur(v, 22) * 1.2
+    c = mix(rgb(234, 228, 217), rgb(219, 211, 198), smooth(-1.4, 1.8, cloud))
+    c = mix(c, rgb(205, 180, 142), np.clip(halo * 0.55, 0, 0.5))
+    c = mix(c, rgb(126, 117, 110), v * 0.62)
+    c *= (1 + fine * 0.012 + crystal * 0.012)[..., None]
+    rough = 0.3 + 0.06 * spectrum(15, 2.4, 3) + 0.025 * fine + v * 0.08
+    save('marble', c, -v * 0.6 + spectrum(16, 2.6, 6) * 0.4 + crystal * 0.03, rough, 2.4, 0.12)
+
+
+def limestone():
+    bed = warp(spectrum(51, 2.8, 2, ax=0.18, ay=1.6), spectrum(52, 3.6, 2) * 40, spectrum(53, 3.6, 2) * 70)
+    mott = spectrum(54, 2.4, 3)
+    fine = spectrum(55, 1.2, 60, 1500)
+    hole = warp(spectrum(56, 1.9, 26, 700, ax=0.42, ay=1.3), mott * 12, bed * 14) + bed * 0.55
+    pit = smooth(1.75, 2.35, hole)
+    shallow = smooth(1.2, 2.2, hole)
+    c = mix(rgb(222, 208, 184), rgb(193, 171, 140), smooth(-1.5, 1.7, bed))
+    c = mix(c, rgb(204, 194, 178), smooth(0, 2.2, mott) * 0.6)
+    c = mix(c, rgb(158, 128, 92), shallow * 0.35)
+    c *= (1 + fine * 0.025 + mott * 0.02)[..., None] * (1 - pit * 0.45)[..., None]
+    h = bed * 0.10 + mott * 0.16 + fine * 0.05 - blur(pit, 1.6) * 2.6 - shallow * 0.35
+    save('limestone', c, h, 0.72 + mott * 0.035 + fine * 0.02 + pit * 0.15, 2.6, 0.42)
+
+
+def walnut():
+    """Eight boards side by side, the grain running up the image."""
+    boards = 8
+    w = N // boards
+    y, x = np.mgrid[0:N, 0:N].astype(np.float32)
+    k = (x // w).astype(np.int32)
+    rng = np.random.default_rng(60)
+    t = (x % w) / w - 0.5
+    drift = spectrum(61, 3.4, 1.2, ax=0.5, ay=0.35)
+    wob = spectrum(62, 3.0, 5, ax=2.0, ay=0.35)
+    heart = rng.uniform(-0.55, 0.55, boards)[k].astype(np.float32)
+    deep = rng.uniform(0.15, 0.5, boards)[k].astype(np.float32)
+    phase = rng.uniform(0, 9, boards)[k].astype(np.float32)
+    swell = np.stack([np.sin(y[:, 0] / N * 2 * np.pi * rng.integers(1, 3) + rng.uniform(0, 6)) for _ in range(boards)], 1)
+    depth = deep + 0.22 * swell[y.astype(np.int32), k].astype(np.float32) + drift * 0.05
+    r = np.sqrt((t - heart) ** 2 + depth ** 2) + wob * 0.006
+    ring = np.mod(r * 17 + phase + drift * 0.25, 1)
+    late = ring ** 2.6 * (1 - smooth(0.93, 1.0, ring))
+    fibre = spectrum(63, 1.2, 40, 1700, ax=1.0, ay=0.022)
+    figure = spectrum(64, 2.6, 4, 90, ax=0.5, ay=2.2)
+    pore = smooth(1.55, 2.5, spectrum(65, 0.6, 200, 1300, ax=1.0, ay=0.045) + late * 0.7)
+    tone = rng.uniform(0.86, 1.12, boards)[k].astype(np.float32)
+    c = mix(rgb(128, 84, 54), rgb(74, 45, 29), np.clip(late * 0.85 + fibre * 0.10 + 0.12, 0, 1))
+    c = mix(c, rgb(98, 66, 52), smooth(0, 2.4, drift) * 0.4)
+    c *= (tone * (1 + figure * 0.035 + fibre * 0.03))[..., None] * (1 - pore * 0.5)[..., None]
+    h = -pore * 0.9 - late * 0.18 + fibre * 0.07
+    save('walnut', c, h, 0.40 + pore * 0.25 - late * 0.05 + spectrum(66, 2.6, 3) * 0.03, 1.2, 0.09)
+
+
+def bronze():
+    """Cast, chased and handled: warm metal, darker in the hollows, a breath of green."""
+    big = spectrum(71, 2.8, 2)
+    mid = spectrum(72, 2.0, 10)
+    fine = spectrum(73, 1.0, 120, 1500)
+    green = smooth(0.9, 2.2, big * 0.6 + mid * 0.7)
+    brown = smooth(-0.8, 1.6, mid + big * 0.4)
+    c = mix(rgb(196, 146, 88), rgb(132, 90, 52), brown)
+    c = mix(c, rgb(98, 118, 98), green * 0.35)
+    c *= (1 + fine * 0.02)[..., None]
+    scratch = smooth(2.2, 3.2, warp(spectrum(74, 0.7, 60, 900, ax=1.0, ay=0.05), big * 90, mid * 10))
+    save('bronze', c, mid * 0.25 + fine * 0.05 - scratch * 0.3, 0.33 + brown * 0.1 + green * 0.22 + mid * 0.03 + scratch * 0.08, 1.0, 0.07)
+
+
+def leather():
+    d, edge, who = cells(81, 200 * 200)
+    d2, edge2, _ = cells(82, 78 * 78)
+    big = spectrum(83, 2.6, 3)
+    fine = spectrum(84, 1.2, 100, 1500)
+    crease = np.minimum(smooth(0, 0.35, edge), 0.45 + 0.55 * smooth(0, 0.16, edge2))
+    crease = blur(crease, 1.4)
+    scuff = smooth(1.0, 2.4, spectrum(85, 1.8, 6) + big * 0.4)
+    v = 0.62 + big * 0.05 + (crease - 0.8) * 0.35 + fine * 0.02 + scuff * 0.12 + (who - 0.5) * 0.04
+    c = np.repeat(v[..., None], 3, 2) * np.array([1.0, 0.985, 0.97], np.float32)
+    save('leather', c, crease * 1.0 + big * 0.08 + fine * 0.05, 0.50 - crease * 0.08 + scuff * 0.16 + big * 0.03, 0.3, 0.16)
+
+
+def paper():
+    """The edge of a block of pages: thousands of thin lines running up the image."""
+    sheet = spectrum(91, 0.5, 250, 1900, ax=1.0, ay=0.01)
+    bundle = spectrum(92, 1.6, 18, 160, ax=1.0, ay=0.012)
+    stain = spectrum(93, 2.8, 2)
+    c = mix(rgb(224, 204, 166), rgb(172, 140, 96), np.clip(0.38 + sheet * 0.14 + bundle * 0.14 + stain * 0.12, 0, 1))
+    save('paper', c, sheet * 0.35 + bundle * 0.6, 0.88 + stain * 0.02, 0.12, 0.05)
+
+
+def papyrus():
+    over = spectrum(101, 1.0, 60, 1200, ax=0.02, ay=1.0)
+    up = spectrum(102, 1.0, 60, 1200, ax=1.0, ay=0.02)
+    stain = spectrum(103, 2.6, 2)
+    t = np.clip(0.42 + over * 0.13 + up * 0.10 + stain * 0.12, 0, 1)
+    c = mix(rgb(214, 184, 134), rgb(150, 112, 66), t)
+    save('papyrus', c, over * 0.5 + up * 0.4, 0.86 + stain * 0.03, 0.4, 0.05)
+
+
+def verde():
+    """Verde antico: a breccia of dark and pale green with white clasts."""
+    bend = spectrum(111, 3.0, 4)
+    bend2 = spectrum(112, 3.0, 4)
+    d, e, who = cells(113, 30 * 30)
+    d2, e2, who2 = cells(114, 75 * 75)
+    e, who, e2, who2 = (warp(a, bend * 26, bend2 * 26) for a in (e, who, e2, who2))
+    cloud = spectrum(115, 2.2, 8)
+    c = mix(rgb(30, 60, 47), rgb(64, 98, 76), np.clip(who * 0.9 + cloud * 0.12, 0, 1))
+    c = mix(c, rgb(16, 28, 24), smooth(0.80, 0.86, who2) * smooth(0.02, 0.14, e2) * 0.85)
+    c = mix(c, rgb(196, 206, 190), smooth(0.93, 0.95, who2) * smooth(0.03, 0.2, e2) * 0.85)
+    c = mix(c, rgb(120, 150, 124), (1 - smooth(0, 0.07, e)) * 0.5 * smooth(-0.6, 1, cloud))
+    v = vein(116, 5, 2.6, 150) * smooth(-0.4, 1.0, bend)
+    c = mix(c, rgb(206, 214, 200), v * 0.7)
+    save('verde', c, cloud * 0.3, 0.20 + spectrum(117, 2.4, 3) * 0.04, 2.0, 0.06)
+
+
+def porphyry():
+    """Imperial porphyry: small pale crystals of uneven size in a purple ground."""
+    bend, bend2 = spectrum(125, 2.0, 60), spectrum(126, 2.0, 60)
+    _, e, who = (warp(a, bend * 2.5, bend2 * 2.5) for a in cells(121, 330 * 330))
+    _, e2, who2 = (warp(a, bend * 2.5, bend2 * 2.5) for a in cells(122, 190 * 190))
+    cloud = spectrum(123, 2.4, 3)
+    fine = spectrum(127, 1.0, 150)
+    c = mix(rgb(96, 42, 48), rgb(72, 31, 39), smooth(-1.5, 1.5, cloud)) * (1 + fine * 0.05)[..., None]
+    c = mix(c, rgb(190, 142, 136), smooth(0.80, 0.84, who) * smooth(0.10, 0.28, e) * (0.35 + 2.6 * np.clip(who - 0.8, 0, 0.2)))
+    c = mix(c, rgb(214, 176, 168), smooth(0.93, 0.95, who2) * smooth(0.2, 0.42, e2) * 0.75)
+    c = mix(c, rgb(36, 17, 23), smooth(0.0, 0.05, 0.12 - who) * smooth(0.1, 0.3, e) * 0.6)
+    save('porphyry', c, cloud * 0.3, 0.19 + spectrum(124, 2.4, 3) * 0.04, 1.6, 0.06)
+
+
+def giallo():
+    cloud = spectrum(131, 2.8, 2)
+    v = np.clip(vein(132, 3, 6, 200) * smooth(-0.5, 1, cloud) + vein(136, 8, 3) * 0.5, 0, 1)
+    c = mix(rgb(222, 178, 106), rgb(190, 132, 66), smooth(-1.4, 1.6, cloud))
+    c = mix(c, rgb(118, 58, 40), v * 0.75)
+    save('giallo', c, cloud * 0.3 - v * 0.3, 0.22 + spectrum(139, 2.4, 3) * 0.04, 1.8, 0.06)
+
+
+def spines():
+    """Sixteen spine toolings side by side. Red: gilding. Green: title label. Blue: wear."""
+    titles = ['ΘΕΟΓΟΝΙΑ', 'ΙΛΙΑΣ', 'ΟΔΥΣΣΕΙΑ', 'ΤΙΜΑΙΟΣ', 'ΦΑΙΔΡΟΣ', 'ΑΝΤΙΓΟΝΗ', 'ΒΑΚΧΑΙ', 'ΝΕΦΕΛΑΙ',
+              'ΙΣΤΟΡΙΑΙ', 'ΥΜΝΟΙ', 'ΜΕΛΗ', 'ΟΡΝΙΘΕΣ', 'ΜΗΔΕΙΑ', 'ΦΥΣΙΚΑ', 'ΠΟΙΗΤΙΚΗ', 'ΣΥΜΠΟΣΙΟΝ']
+    W, H, cw = 4096, 2048, 256
+    gilt = Image.new('L', (W, H), 0)
+    label = Image.new('L', (W, H), 0)
+    g, l = ImageDraw.Draw(gilt), ImageDraw.Draw(label)
+    font = lambda s: ImageFont.truetype('C:/Windows/Fonts/palab.ttf', s)
+    # Band heights match the raised cords modelled in Blender (0 is the foot, 1 the head).
+    cords = [0.16, 0.34, 0.52, 0.70, 0.86]
+    Y = lambda v: int((1 - v) * H)
+
+    def flower(cx, cy, r, petals):
+        for p in range(petals):
+            a = p / petals * 2 * np.pi
+            x, y = cx + np.cos(a) * r, cy + np.sin(a) * r
+            s = r * 0.42
+            g.ellipse([x - s, y - s, x + s, y + s], fill=255)
+        g.ellipse([cx - r * .3, cy - r * .3, cx + r * .3, cy + r * .3], fill=255)
+
+    for i, title in enumerate(titles):
+        x0, cx = i * cw, i * cw + cw // 2
+        a, b = Y(cords[4]) + 26, Y(cords[3]) - 26
+        if i % 5 != 4:
+            l.rectangle([x0, a, x0 + cw, b], fill=255)
+            for y in (a + 8, a + 16, b - 10, b - 18):
+                g.rectangle([x0, y, x0 + cw, y + (5 if y in (a + 8, b - 10) else 2)], fill=255)
+        rows = [title] if len(title) < 6 else [title[:(len(title) + 1) // 2], title[(len(title) + 1) // 2:]]
+        size = 58
+        while max(g.textlength(t, font=font(size)) for t in rows) > cw * 0.70:
+            size -= 2
+        for k, t in enumerate(rows):
+            g.text((cx, (a + b) / 2 + (k - (len(rows) - 1) / 2) * size * 1.12), t, font=font(size), fill=255, anchor='mm')
+        for c in cords:
+            for off in (30, -30):
+                if i % 4 != 3:
+                    g.rectangle([x0, Y(c) + off - 2, x0 + cw, Y(c) + off + 2], fill=255)
+            if i % 2 == 0:
+                for x in range(x0 + 6, x0 + cw, 14):
+                    g.line([x, Y(c) + 10, x + 8, Y(c) - 10], fill=255, width=3)
+        for lo, hi in ((0.16, 0.34), (0.34, 0.52), (0.52, 0.70)):
+            cy, style = (Y(lo) + Y(hi)) // 2, i % 4
+            if style == 0:
+                flower(cx, cy, 34, 6)
+                for sx in (-1, 1):
+                    for sy in (-1, 1):
+                        flower(cx + sx * 74, cy + sy * 112, 12, 4)
+            elif style == 1:
+                g.polygon([(cx, cy - 96), (cx + 62, cy), (cx, cy + 96), (cx - 62, cy)], outline=255, width=4)
+                flower(cx, cy, 22, 8)
+            elif style == 2:
+                for r in (58, 46):
+                    g.ellipse([cx - r, cy - r, cx + r, cy + r], outline=255, width=4)
+                for q in range(8):
+                    t = q / 8 * 2 * np.pi
+                    g.line([cx + np.cos(t) * 12, cy + np.sin(t) * 12, cx + np.cos(t) * 40, cy + np.sin(t) * 40], fill=255, width=5)
+        for v, t in ((0.012, 6), (0.03, 2), (0.985, 6), (0.968, 2)):
+            g.rectangle([x0, Y(v) - t // 2, x0 + cw, Y(v) + t // 2], fill=255)
+    G = np.asarray(gilt, np.float32) / 255
+    a = spectrum(141, 1.6, 10, n=4096)[:H]
+    b = spectrum(142, 1.0, 80, n=4096)[:H]
+    rub = smooth(0.7, 2.2, a + b * 0.45)
+    wear = np.clip(0.5 + a * 0.13 + b * 0.06, 0, 1)
+    out = np.stack([cv2.GaussianBlur(G, (0, 0), 0.7) * (1 - rub * 0.75), np.asarray(label, np.float32) / 255, wear], -1)
+    cv2.imwrite(str(OUT / 'spines_M.png'), (out * 255).astype(np.uint8)[..., ::-1], [cv2.IMWRITE_PNG_COMPRESSION, 3])
+
+
+ALL = [marble, limestone, walnut, bronze, leather, paper, papyrus, verde, porphyry, giallo, spines]
+
+if __name__ == '__main__':
+    OUT.mkdir(parents=True, exist_ok=True)
+    cv2.setNumThreads(3)
+    for f in ALL:
+        if len(sys.argv) < 2 or f.__name__ in sys.argv[1:]:
+            f()
+            print(f.__name__, 'done', flush=True)

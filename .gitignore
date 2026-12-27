@@ -7,3 +7,14 @@ build/
 *.log
 .claude/settings.local.json
 .obsidian/
+
+# Desktop game: made by art/*.py and game/Scripts/build.py
+art/out/
+game/Content/
+game/Binaries/
+game/Build/
+game/DerivedDataCache/
+game/Intermediate/
+game/Saved/
+game/Packaged/
+__pycache__/
