@@ -10,6 +10,7 @@ import { createShelves } from './scene/shelves.js';
 import { Mirror, POOL_R, createFloor, createWater } from './scene/floor.js';
 import { createTree } from './scene/tree.js';
 import { createProps } from './scene/props.js';
+import { createLibrarian } from './scene/librarian.js';
 import { SUN, createBeam, createLamps, createSky, createSun } from './scene/light.js';
 import { LookControls } from './controls.js';
 
@@ -65,11 +66,13 @@ async function start() {
   water.material.uniforms.uTime = uTime;
   const tree = createTree(mats, low);
   const props = createProps(mats);
+  // Beside the lectern, turned towards the way in
+  const librarian = createLibrarian(mats, { x: 2.3, z: 4.35, face: -0.4 });
   const sun = createSun();
   const beam = createBeam(uTime, low);
   const lamps = createLamps(mats, uTime, low);
-  mirror.hidden.push(floor, water);
-  scene.add(createArchitecture(mats), createShelves(mats), floor, curb, water, tree.group, props.group, sun.group, beam.group, lamps.group, createSky(uTime));
+  mirror.hidden.push(floor, water, librarian.shade);
+  scene.add(createArchitecture(mats), createShelves(mats), floor, curb, water, tree.group, props.group, librarian.group, sun.group, beam.group, lamps.group, createSky(uTime));
 
   // Nothing that casts a shadow moves, so the shadow map is drawn once
   renderer.shadowMap.autoUpdate = false;
@@ -89,7 +92,7 @@ async function start() {
   composer.addPass(new SMAAPass());
 
   const controls = new LookControls(camera, view, {
-    solid: props.solid,
+    solid: [...props.solid, librarian.solid],
     inner: POOL_R + 0.65,
     outer: 9.55,
     drift: !calm,
@@ -138,6 +141,9 @@ async function start() {
   };
   adapt();
 
+  // A tall screen sees less to the side, so turn a little towards the librarian
+  if (innerWidth < innerHeight) controls.yaw = controls.goal.yaw = -0.24;
+
   let last = performance.now();
   let slow = 0;
   const frame = (now) => {
@@ -148,6 +154,7 @@ async function start() {
     tree.uTime.value = uTime.value;
     lamps.flicker(uTime.value);
     controls.update(dt, uTime.value);
+    librarian.update(dt, camera.position, calm);
     draw(dt);
 
     // Late frames can also mean a throttled tab, so measure before trading sharpness for speed
@@ -167,7 +174,7 @@ async function start() {
   renderer.setAnimationLoop(frame);
   view.classList.add('ready');
   if (import.meta.env.DEV) console.debug(`ready after ${Math.round(performance.now())}ms`);
-  if (import.meta.env.DEV) window.keeper = { THREE, renderer, scene, camera, controls, composer, ao, sun, mirror, mats };
+  if (import.meta.env.DEV) window.keeper = { THREE, renderer, scene, camera, controls, composer, ao, sun, mirror, mats, librarian };
 }
 
 start().catch((error) => {

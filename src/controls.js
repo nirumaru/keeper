@@ -20,7 +20,7 @@ const KEYS = {
  * against the side of the window keeps the view turning. Esc gives the pointer back.
  */
 export class LookControls {
-  yaw = 0.1;
+  yaw = 0;
   pitch = 0.13;
   fov = 62;
   held = new Set();
