@@ -1148,17 +1148,33 @@ def bench():
         put('scrolls', 'Scroll0', place(BENCH + TURNS[bay], 7.55, 0) @ Matrix.Rotation(turn, 4, 'Z'), 0.02, -0.40, top + 0.040, 0.6)
 
 
-def main():
+def clear():
     for block in (bpy.data.objects, bpy.data.meshes, bpy.data.materials):
         for x in list(block):
             block.remove(x)
+
+
+def export(blend):
+    """Writes each piece as its own file, and the whole as a Blender file."""
+    (OUT / 'mesh').mkdir(parents=True, exist_ok=True)
+    for name, ob in Piece.made.items():
+        for o in bpy.context.selected_objects:
+            o.select_set(False)
+        ob.select_set(True)
+        bpy.context.view_layer.objects.active = ob
+        bpy.ops.export_scene.gltf(filepath=str(OUT / 'mesh' / f'{name}.glb'), use_selection=True, export_materials='EXPORT', export_tangents=False, export_yup=True, export_animations=False)
+    bpy.ops.wm.save_as_mainfile(filepath=str(blend), compress=True)
+    print(f'{time.time() - START:.1f}s done')
+
+
+def main():
+    clear()
     for i, b in enumerate(BOOKS):
         book(i, *b)
     for i, s in enumerate(SCROLLS):
         scroll(i, *s)
     for f in (entablature, names, column, piers, upper_cornice, dome, wall, balustrade, lamp, floor, pool, tree, door, amphora, armillary, cases, ladder, bench):
         f()
-    (OUT / 'mesh').mkdir(parents=True, exist_ok=True)
     # Which way each piece is turned, in degrees; anything not listed stands once, as modelled
     turns = {name: TURNS for name in ('Entablature', 'Columns', 'Piers', 'Cornice', 'Coffers', 'Balustrade', 'Lamp', 'Flames', 'Floor', 'CasesUpper')}
     turns |= {f'Name{i}': [t] for i, t in enumerate(TURNS)}
@@ -1168,15 +1184,9 @@ def main():
     (OUT / 'layout.json').write_text(json.dumps(LAYOUT))
     print({k: len(v) for k, v in LAYOUT.items()})
     for old in (OUT / 'mesh').glob('*.glb'):
-        old.unlink()
-    for name, ob in Piece.made.items():
-        for o in bpy.context.selected_objects:
-            o.select_set(False)
-        ob.select_set(True)
-        bpy.context.view_layer.objects.active = ob
-        bpy.ops.export_scene.gltf(filepath=str(OUT / 'mesh' / f'{name}.glb'), use_selection=True, export_materials='EXPORT', export_tangents=False, export_yup=True, export_animations=False)
-    bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'library.blend'), compress=True)
-    print(f'{time.time() - START:.1f}s done')
+        if not old.stem.startswith('Mnemon'):
+            old.unlink()
+    export(OUT / 'library.blend')
 
 
 if __name__ == '__main__':

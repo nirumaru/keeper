@@ -12,7 +12,7 @@ import unreal
 
 ROOT = Path(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())).parent
 ART = ROOT / 'art' / 'out'
-STEPS = os.environ.get('KEEPER_STEPS', 'textures,meshes,materials,visitor,level').split(',')
+STEPS = os.environ.get('KEEPER_STEPS', 'textures,meshes,materials,visitor,mnemon,level').split(',')
 START = time.time()
 
 tools = unreal.AssetToolsHelpers.get_asset_tools()
@@ -152,6 +152,11 @@ class Graph:
                 raise RuntimeError(f'cannot connect output {k}')
         return self
 
+    def bundle(self, **pins):
+        """Like out, for the pins that only a bundle of attributes offers."""
+        self.out(MATERIAL_ATTRIBUTES=self.node('MakeMaterialAttributes', pins))
+        self.m.set_editor_property('use_material_attributes', True)
+
     def done(self, **props):
         for k, v in props.items():
             self.m.set_editor_property(k, v)
@@ -193,6 +198,12 @@ SURFACES = {
     'bark': ('bark', 0.55, (0.95, 0.92, 0.86), 0, 1, 0, 1.0),
     'soil': ('limestone', 0.35, (0.115, 0.075, 0.045), 0, 1, 0.25, 2.0),
     'glaze': ('leather', 0.6, (0.035, 0.026, 0.022), 0, 0.5, 0, 0.4),
+    'cast': ('bronze', 0.35, (0.92, 0.80, 0.64), 1, 0.95, 0, 0.8),
+    'patina': ('bronze', 0.30, (0.40, 0.34, 0.27), 1, 1.1, 0.05, 1.0),
+    'plume': ('feather', 1.0, (0.98, 0.90, 0.80), 1, 1, 0, 1.0),
+    'pale': ('bronze', 0.30, (1.32, 1.24, 1.08), 1, 0.9, 0, 0.6),
+    'horn': ('leather', 0.6, (0.045, 0.034, 0.028), 0, 0.38, 0, 0.15),
+    'wax': ('wax', 1.0, (1, 1, 1), 0, 1, 0, 1.0),
     'linen': ('papyrus', 0.10, (1.2, 1.25, 1.35), 0, 1, 0, 1.0),
 }
 
@@ -212,7 +223,7 @@ def materials():
     g.out(BASE_COLOR=base, ROUGHNESS=rough, NORMAL=normal, METALLIC=g.scalar('Metal', 0), AMBIENT_OCCLUSION=(r, 'R'))
     surface = g.done(used_with_nanite=True, used_with_instanced_static_meshes=True)
     for name, (t, metres, tint, metal, rx, ra, relief) in SURFACES.items():
-        instance(f'MI_{name}', surface, dict(Metres=metres, Metal=metal, RoughTimes=rx, RoughPlus=ra, Relief=relief, Plain=dict(plain=0.6, limestone=0.25, bronze=0.55, gold=0.92, gilt=0.92).get(name, 0)), dict(Tint=tint),
+        instance(f'MI_{name}', surface, dict(Metres=metres, Metal=metal, RoughTimes=rx, RoughPlus=ra, Relief=relief, Plain=dict(plain=0.6, limestone=0.25, bronze=0.55, gold=0.92, gilt=0.92, cast=0.5, plume=0.5, pale=0.9).get(name, 0)), dict(Tint=tint),
                  dict(Colour=f'{t}_C', Normal=f'{t}_N', Mask=f'{t}_R', MaskFar=f'{t}_R'))
 
     # Leather: each book brings its own dye, spine design and random number
@@ -265,6 +276,32 @@ return S > 0 ? top : under;''', 3, U=g.node('TextureCoordinate'), S=g.node('TwoS
     g.out(BASE_COLOR=(g.tex('Colour', 'vase_C', uv), 'RGB'), ROUGHNESS=(r, 'G'))
     g.done(used_with_nanite=True)
 
+    # Mnemon's clothes: a weave with soft fuzz at its edges; the blue channel of the mask marks gold thread
+    g = Graph('M_Cloth')
+    uv = g.node('Divide', {'A': g.node('TextureCoordinate'), 'B': g.scalar('Metres', 0.1)})
+    c, n, r = g.tex('Colour', 'weave_C', uv), g.tex('Normal', 'weave_N', uv, 'N'), g.tex('Mask', 'weave_R', uv, 'R')
+    far = g.tex('MaskFar', 'limestone_R', g.node('Multiply', {'A': g.node('TextureCoordinate')}, const_b=0.8), 'R')
+    gold = g.code('return M.b * G;', 1, M=(r, 'RGB'), G=g.scalar('Gold', 0))
+    base = g.code('return C * T.rgb * lerp(0.80, 1.12, F.b);', 3, C=(c, 'RGB'), T=g.vector('Tint', (1, 1, 1)), F=(far, 'RGB'))
+    # Cloth keeps how fuzzy it is where other surfaces keep their clear coat
+    g.bundle(BaseColor=base, Normal=g.code('return normalize(float3(N.xy * S, N.z));', 3, N=(n, 'RGB'), S=g.scalar('Relief', 1)), Roughness=(r, 'G'), Metallic=gold,
+             SubsurfaceColor=g.vector('Fuzz', (0.5, 0.5, 0.5)), ClearCoat=g.code('return 0.75 * (1.0 - G);', 1, G=gold))
+    cloth = g.done(shading_model=unreal.MaterialShadingModel.MSM_CLOTH, two_sided=True, used_with_nanite=True)
+    for name, t, metres, tint, fuzz, gilt in (('linencloth', 'weave', 0.10, (0.86, 0.77, 0.62), (0.42, 0.37, 0.28), 0), ('wool', 'weave', 0.12, (0.036, 0.080, 0.235), (0.05, 0.09, 0.22), 0), ('trim', 'key', 1.0, (1, 1, 1), (0.2, 0.16, 0.08), 1)):
+        instance(f'MI_{name}', cloth, dict(Metres=metres, Gold=gilt), dict(Tint=tint, Fuzz=fuzz), dict(Colour=f'{t}_C', Normal=f'{t}_N', Mask=f'{t}_R'))
+
+    # His eyes: a dark pupil that can widen in a lit amber iris, under a clear lens
+    g = Graph('M_Eye')
+    iris = g.code('''float2 p = float2(U.x, 1.0 - U.y); float r = length(p), a = atan2(p.y, p.x);
+float ray = 0.5 + 0.5 * sin(a * 47.0 + sin(a * 13.0) * 2.0);
+ray = lerp(ray, 0.5 + 0.5 * sin(a * 91.0 + r * 14.0), 0.4);
+float open = smoothstep(P, P + 0.05, r) * (1.0 - smoothstep(0.86, 0.97, r));
+float3 amber = lerp(float3(1.0, 0.36, 0.025), float3(0.42, 0.085, 0.004), smoothstep(P, 0.95, r)) * (0.35 + 0.8 * ray);
+return amber * open;''', 3, U=g.node('TextureCoordinate'), P=g.scalar('Pupil', 0.42, use_custom_primitive_data=True, primitive_data_index=0))
+    one = g.node('Constant', r=1.0)
+    g.bundle(BaseColor=g.code('return I * 0.5 + 0.003;', 3, I=iris), EmissiveColor=g.code('return I * G;', 3, I=iris, G=g.scalar('Glow', 0.55)), Roughness=g.node('Constant', r=0.35), ClearCoat=one, ClearCoatRoughness=g.node('Constant', r=0.03))
+    g.done(shading_model=unreal.MaterialShadingModel.MSM_CLEAR_COAT, used_with_nanite=True)
+
     # Still water, just stirred
     g = Graph('M_Water')
     ripple = g.code('''float2 p = W.xy * 0.01, d = 0;
@@ -291,7 +328,7 @@ def mesh(name):
 
 def dress():
     """Gives every model its materials, by slot name, and exact collision."""
-    special = {'leather': 'M_Leather', 'papyrus': 'M_Papyrus', 'flame': 'M_Flame', 'leaf': 'M_Leaf', 'clay': 'M_Vase', 'water': 'M_Water'}
+    special = {'leather': 'M_Leather', 'papyrus': 'M_Papyrus', 'flame': 'M_Flame', 'leaf': 'M_Leaf', 'clay': 'M_Vase', 'water': 'M_Water', 'lens': 'M_Eye'}
     for f in sorted((ART / 'mesh').glob('*.glb')):
         m = mesh(f.stem)
         slots = []
@@ -312,13 +349,13 @@ def dress():
 
 # ---------------------------------------------------------------- the visitor and the room
 
-def blueprint(name, parent):
-    path = f'/Game/Visitor/{name}'
+def blueprint(name, parent, folder='/Game/Visitor'):
+    path = f'{folder}/{name}'
     if lib.does_asset_exist(path):
         return lib.load_asset(path)
     f = unreal.BlueprintFactory()
     f.set_editor_property('parent_class', parent)
-    return tools.create_asset(name, '/Game/Visitor', unreal.Blueprint, f)
+    return tools.create_asset(name, folder, unreal.Blueprint, f)
 
 
 def logic(bp, code, last, **variables):
@@ -439,6 +476,111 @@ def visitor():
     say('visitor')
 
 
+def mnemon():
+    """The librarian: his body, and the habits that make him seem alive."""
+    parts = json.loads((ART / 'mnemon.json').read_text())
+    bp = blueprint('BP_Mnemon', unreal.Actor, '/Game/Mnemon')
+    bel, sub, get = unreal.BlueprintEditorLibrary, unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem), unreal.SubobjectDataBlueprintFunctionLibrary
+    handles = {str(get.get_variable_name(get.get_data(h))): h for h in sub.k2_gather_subobject_data_for_blueprint(bp)}
+
+    def part(name, kind, on, at=(0, 0, 0), quat=(0, 0, 0, 1)):
+        """Adds a component, or finds it, and puts it in its place on the one that carries it."""
+        if name not in handles:
+            carrier = handles[on] if on else next(iter(sub.k2_gather_subobject_data_for_blueprint(bp)[1:]), None)
+            handle, why = sub.add_new_subobject(unreal.AddNewSubobjectParams(parent_handle=carrier, new_class=kind, blueprint_context=bp))
+            sub.rename_subobject(handle, name)
+            handles[name] = handle
+        c = get.get_object(get.get_data(handles[name]))
+        x, y, z, w = quat
+        c.set_editor_property('relative_location', unreal.Vector(at[0] * 100, -at[1] * 100, at[2] * 100))
+        c.set_editor_property('relative_rotation', unreal.Quat(-x, y, -z, w).rotator())
+        return c
+    order = sorted(parts, key=lambda n: (n != 'Figure', n != 'Neck'))
+    for name in order:
+        q = parts[name]
+        on, place = q['on'], (q['at'], q['quat'])
+        if name in ('Figure', 'Neck'):
+            part(name, unreal.SceneComponent, on, *place)
+            continue
+        if abs(q['quat'][3]) < 0.99999:
+            # A slanted hinge, so that the part can turn about its own axes
+            part(name + 'Hinge', unreal.SceneComponent, on, *place)
+            on, place = name + 'Hinge', ()
+        c = part(name, unreal.StaticMeshComponent, on, *place)
+        c.set_editor_property('static_mesh', mesh('Mnemon' + name))
+        c.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
+    # A little light of his own, so his face is never lost in the shade
+    glow = part('Glow', unreal.PointLightComponent, 'Figure', (1.05, -0.45, 2.15))
+    for k, v in dict(intensity_units=unreal.LightUnits.CANDELAS, intensity=1.6, source_radius=12.0, use_temperature=True, temperature=5400.0, attenuation_radius=320.0, cast_shadows=False,
+                     volumetric_scattering_intensity=0.0, indirect_lighting_intensity=0.0).items():
+        glow.set_editor_property(k, v)
+    bel.compile_blueprint(bp)
+
+    v = lambda k: f'(Variables|Default|Get{k})'
+    put = lambda k, x: f'  (Variables|Default|Set{k} {x})\n'
+    rand = lambda a, b: f'(Math|Random|RandomFloatinRange {a} {b})'
+    clamp = lambda x, a, b: f'(Math|Float|Clamp(Float) {x} {a} {b})'
+    sin = lambda x: f'(Math|Trig|Sin(Radians) {x})'
+    ease = lambda k, to, speed: put(k, f'(Math|Interpolation|FInterpTo {v(k)} {to} dt {speed})')
+    on = lambda k: f'(> {v(k)} 0.5)'
+    turn = lambda what, roll='0.0', pitch='0.0', yaw='0.0': f'  (Transformation|SetRelativeRotation :self {v(what)} :NewRotation (Math|Rotator|MakeRotator :Roll {roll} :Pitch {pitch} :Yaw {yaw}))\n'
+    square = lambda k: f'(* {v(k)} {v(k)})'
+    code = '''(event EventTick (DeltaSeconds)
+  (bind dt (Math|Float|Min(Float) DeltaSeconds 0.033))
+  (bind t (Utilities|Time|GetGameTimeinSeconds))
+  (bind eye (Transformation|GetWorldLocation :self (Variables|Default|GetNeck)))
+  (bind you (Transformation|GetActorLocation :self (Game|GetPlayerPawn 0)))
+  (bind way (Math|Rotator|FindLookatRotation eye you))
+'''
+    code += put('Near', '(Math|Vector|VectorLengthXY (- you eye))')
+    code += put('ToYaw', '(Math|Rotator|NormalizeAxis (- (.yaw way) (.yaw (Transformation|GetActorRotation :self self))))') + put('ToPitch', '(.pitch way)')
+    # Between glances he goes back to his notes, unless someone is close
+    code += put('NoteUntil', f"(select (> t {v('NextNote')}) (+ t {rand(3.0, 5.5)}) {v('NoteUntil')})")
+    code += put('NextNote', f"(select (> t {v('NextNote')}) (+ {v('NoteUntil')} {rand(10.0, 20.0)}) {v('NextNote')})")
+    code += put('Noting', f"(select (and (< t {v('NoteUntil')}) (> {v('Near')} 330.0)) 1.0 0.0)")
+    # An owl holds its head still, then moves it all at once
+    code += put('OffYaw', f"(- {v('ToYaw')} {v('GoalYaw')})") + put('OffPitch', f"(- {v('ToPitch')} {v('GoalPitch')})")
+    code += put('Now', f"(select (or (or (> t {v('NextLook')}) {on('Noting')}) (> (+ {square('OffYaw')} {square('OffPitch')}) 60.0)) 1.0 0.0)")
+    code += put('GoalYaw', f"(select {on('Now')} (select {on('Noting')} 1.0 {clamp(v('ToYaw'), -135.0, 135.0)}) {v('GoalYaw')})")
+    code += put('GoalPitch', f"(select {on('Now')} (select {on('Noting')} -34.0 {clamp(v('ToPitch'), -34.0, 28.0)}) {v('GoalPitch')})")
+    code += put('NextLook', f"(select {on('Now')} (+ t {rand(0.35, 1.1)}) {v('NextLook')})")
+    # Now and then he tilts it, to think
+    code += put('Now', f"(select (> t {v('NextTilt')}) 1.0 0.0)")
+    code += put('GoalRoll', f"(select {on('Now')} (select (or (> {square('GoalRoll')} 1.0) {on('Noting')}) 0.0 (* (select (< {rand(0.0, 1.0)} 0.5) -1.0 1.0) {rand(9.0, 22.0)})) {v('GoalRoll')})")
+    code += put('NextTilt', f"(select {on('Now')} (+ t (select (> {square('GoalRoll')} 1.0) {rand(1.6, 3.2)} {rand(5.0, 11.0)})) {v('NextTilt')})")
+    for k, stiff in (('Yaw', 95.0), ('Pitch', 95.0), ('Roll', 60.0)):
+        code += put('V' + k, f"(+ {v('V' + k)} (* (- (* (- {v('Goal' + k)} {v('Look' + k)}) {stiff}) (* {v('V' + k)} {1.84 * math.sqrt(stiff):.3f})) dt))")
+        code += put('Look' + k, f"(+ {v('Look' + k)} (* {v('V' + k)} dt))")
+    # The head can go most of the way round; the body follows when it has gone too far
+    code += put('Strained', f"(select (> {square('ToYaw')} 4300.0) (+ {v('Strained')} dt) 0.0)")
+    code += put('Turning', f"(select (< {square('ToYaw')} 36.0) 0.0 (select (> {v('Strained')} 0.8) 1.0 {v('Turning')}))")
+    code += ease('Turn', f"(* {v('Turning')} {clamp(v('ToYaw'), -55.0, 55.0)})", 3.5)
+    code += put('Step', f"(* (* {v('Turn')} 1.6) dt)")
+    code += f"  (Transformation|AddActorWorldRotation :self self :DeltaRotation (Math|Rotator|MakeRotator :Roll 0.0 :Pitch 0.0 :Yaw {v('Step')}))\n"
+    code += put('LookYaw', f"(- {v('LookYaw')} {v('Step')})") + put('GoalYaw', f"(- {v('GoalYaw')} {v('Step')})")
+    code += turn('Neck', v('LookRoll'), v('LookPitch'), v('LookYaw'))
+    # Blinks, sometimes twice
+    code += put('Now', f"(select (> t {v('NextBlink')}) 1.0 0.0)")
+    code += put('BlinkAt', f"(select {on('Now')} t {v('BlinkAt')})")
+    code += put('NextBlink', f"(select {on('Now')} (+ t (select (< {rand(0.0, 1.0)} 0.2) 0.45 {rand(2.5, 7.0)})) {v('NextBlink')})")
+    code += put('Shut', sin('(* 3.14159 ' + clamp(f"(/ (- t {v('BlinkAt')}) 0.24)", 0.0, 1.0) + ')'))
+    code += ease('Rest', f"(select {on('Noting')} 17.0 41.0)", 8.0)
+    code += put('Lid', f"(- {v('Rest')} (* (+ 90.0 {v('Rest')}) {v('Shut')}))")
+    code += turn('LidLeft', pitch=v('Lid')) + turn('LidRight', pitch=v('Lid'))
+    # Pupils widen for someone close, and the brows lift with a tilted head
+    code += ease('Pupil', f"(select (< {v('Near')} 260.0) 0.56 0.42)", 3.0)
+    code += f"  (Rendering|Material|SetCustomPrimitiveDataFloat :self {v('Eyes')} :DataIndex 0 :Value {v('Pupil')})\n"
+    code += put('Brow', f"(* 0.28 (select (> {v('LookRoll')} 0.0) {v('LookRoll')} (- 0.0 {v('LookRoll')})))")
+    code += turn('BrowLeft', roll=v('Brow')) + turn('BrowRight', roll=f"(- 0.0 {v('Brow')})")
+    code += ease('Write', v('Noting'), 5.0)
+    code += turn('Arm', roll=f"(* -1.7 (- 1.0 {v('Write')}))", pitch=f"(- (* -0.7 {sin('(* t 0.7)')}) (* (* 0.7 {v('Write')}) {sin('(* t 13.0)')}))",
+                 yaw=f"(- (* 1.7 (- 1.0 {v('Write')})) (* {v('Write')} (+ (* 1.2 {sin('(* t 2.1)')}) (* 0.8 {sin('(* t 9.5)')}))))")
+    code += turn('Figure', roll=f"(* 0.26 {sin('(* t 0.55)')})", pitch=f"(* 0.23 {sin('(* t 0.43)')})")
+    code += turn('Keys', roll=f"(* 1.7 {sin('(* t 1.3)')})") + ')'
+    names = 'Near ToYaw ToPitch NoteUntil Noting OffYaw OffPitch Now GoalYaw GoalPitch GoalRoll NextLook VYaw VPitch VRoll LookYaw LookPitch LookRoll Strained Turning Turn Step BlinkAt Shut Lid Brow Write'
+    logic(bp, code, 'SetRelativeRotation', **{k: 0.0 for k in names.split()}, NextNote=9.0, NextTilt=5.0, NextBlink=2.0, Rest=41.0, Pupil=0.42)
+
+
 def level():
     dress()
     levels = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
@@ -461,7 +603,7 @@ def level():
     layout = json.loads((ART / 'layout.json').read_text())
     turns = layout.pop('turns')
     for f in sorted((ART / 'mesh').glob('*.glb')):
-        if f.stem.startswith(('Book', 'Scroll')):
+        if f.stem.startswith(('Book', 'Scroll', 'Mnemon')):
             continue
         for i, turn in enumerate(turns.get(f.stem, [0.0])):
             a = spawn(unreal.StaticMeshActor, f'{f.stem}_{i}' if f.stem in turns else f.stem, rot=(0, -turn, 0))
@@ -585,6 +727,9 @@ def level():
             guard('BenchGuard', (x + k * math.sin(math.radians(t)), y + k * math.cos(math.radians(t))), 22)
     for turn in turns['Amphora']:
         guard('VaseGuard', at(turn, 1012), 28)
+    # Mnemon waits between the door and the pool, a little to the visitor's right
+    his = spawn(lib.load_blueprint_class('/Game/Mnemon/BP_Mnemon'), 'Mnemon', at(54, 440), (0, 8, 0))
+    guard('MnemonGuard', his.get_actor_location().to_tuple(), 40)
     guard('SphereGuard', at(turns['Armillary'][0], 890), 62)
     levels.save_current_level()
     # Models from earlier versions that nothing uses any more

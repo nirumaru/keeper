@@ -399,7 +399,93 @@ def vase():
     cv2.imwrite(str(OUT / 'vase_R.png'), (np.stack([rough * 0 + 1, rough, g], -1) * 255).astype(np.uint8)[..., ::-1], [cv2.IMWRITE_PNG_COMPRESSION, 3])
 
 
-ALL = [marble, limestone, walnut, bronze, leather, paper, papyrus, verde, porphyry, giallo, spines, bark, vase]
+def weave():
+    """Hand-spun cloth: 96 threads each way, no two of the same thickness."""
+    t = 96
+    rng = np.random.default_rng(171)
+    y, x = np.mgrid[0:N, 0:N].astype(np.float32)
+    bend, bend2 = spectrum(172, 2.4, 4) * 5, spectrum(173, 2.4, 4) * 5
+    u, v = (x + bend) / N * t, (y + bend2) / N * t
+    i, j = np.floor(u).astype(np.int32) % t, np.floor(v).astype(np.int32) % t
+    slub = spectrum(174, 1.6, 6, 120, ax=1.0, ay=0.05), spectrum(175, 1.6, 6, 120, ax=0.05, ay=1.0)
+    thick = rng.uniform(0.92, 1.05, t).astype(np.float32), rng.uniform(0.92, 1.05, t).astype(np.float32)
+    up = np.abs(np.sin(u * np.pi)) ** 0.7 * (thick[0][i] + slub[0] * 0.07)
+    across = np.abs(np.sin(v * np.pi)) ** 0.7 * (thick[1][j] + slub[1] * 0.07)
+    over = (np.sin(u * np.pi) * np.sin(v * np.pi)) * 0.5 + 0.5
+    h = np.maximum(up * (0.62 + 0.38 * over), across * (1.0 - 0.38 * over))
+    fibre = spectrum(176, 0.8, 300, 1900)
+    tone = np.where(up * (0.62 + 0.38 * over) > across * (1.0 - 0.38 * over), thick[0][i] + slub[0] * 0.05, thick[1][j] + slub[1] * 0.05)
+    c = np.repeat(((0.58 + 0.34 * h) * (0.55 + 0.45 * tone) * (1 + fibre * 0.035))[..., None], 3, 2)
+    save('weave', c, h + fibre * 0.05, 0.90 - h * 0.08, 0.10, 0.22)
+
+
+def key():
+    """One repeat of the cloak's border: a Greek key in gold thread on blue. Blue channel of _R: gold."""
+    n = 2048
+    rows = ['11111111', '10000001', '10111101', '10100101', '10110101', '10000101', '11111101']
+    img = np.zeros((9, 8), np.float32)
+    for i, r in enumerate(rows):
+        img[i + 1] = [int(k) for k in r]
+    img[0] = img[8] = 0
+    gold = cv2.GaussianBlur(cv2.resize(img, (n, n), interpolation=cv2.INTER_NEAREST), (0, 0), 5)
+    gold = np.maximum(gold, 0)
+    y = np.mgrid[0:n, 0:n][0].astype(np.float32) / n
+    gold = np.maximum(gold, smooth(0.012, 0.02, y) * (1 - smooth(0.05, 0.058, y)) + smooth(0.942, 0.95, y) * (1 - smooth(0.98, 0.988, y)))
+    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    satin = np.abs(np.sin((x * 64 + y * 32) * np.pi)) ** 0.8
+    ground = np.abs(np.sin(x * 48 * np.pi)) * np.abs(np.sin(y * 48 * np.pi))
+    fine = spectrum(181, 1.0, 100, n=n)
+    gold = smooth(0.4, 0.6, gold + fine * 0.03)
+    c = mix(rgb(24, 42, 82) * (0.7 + 0.4 * ground)[..., None], rgb(226, 172, 78) * (0.62 + 0.42 * satin + fine * 0.05)[..., None], gold)
+    save('key', c, gold * (0.7 + 0.5 * satin) + (1 - gold) * ground * 0.4, 0.85 - gold * 0.42, 0.04, 0.35)
+    r = cv2.imread(str(OUT / 'key_R.png'))
+    r[..., 0] = (gold * 255).astype(np.uint8)
+    cv2.imwrite(str(OUT / 'key_R.png'), r)
+
+
+def feather():
+    """A chased bronze feather: quill up the middle, barbs sweeping out and up."""
+    n = 1024
+    v, u = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    v = 1 - v
+    s = np.abs(u * 2 - 1)
+    fine = spectrum(191, 1.4, 20, n=n)
+    slit = spectrum(192, 1.2, 6, 60, ax=0.4, ay=1.0, n=n)
+    barb = np.abs(np.sin((v * 34 - s * 9 + fine * 0.05) * np.pi)) ** 0.6
+    split = smooth(1.5, 2.2, warp(slit, s * 0, s * 160)) * smooth(0.35, 0.8, s)
+    quill = np.exp(-(s / 0.055) ** 2)
+    edge = smooth(0.90, 1.0, s)
+    h = barb * 0.45 * (1 - quill) + quill * 1.3 - split * 0.7 - edge * 0.4
+    dark = np.clip((1 - barb) * 0.35 + split * 0.5 + (1 - smooth(0.0, 0.35, v)) * 0.45, 0, 1) * (1 - quill * 0.7)
+    c = mix(rgb(214, 160, 100), rgb(96, 62, 38), dark) * (1 + fine * 0.03)[..., None]
+    save('feather', c, h + fine * 0.03, 0.30 + dark * 0.22 + fine * 0.02, 0.05, 0.28)
+
+
+def wax():
+    """Two pages of black wax, with an Orphic charge to remember scratched into them."""
+    n = 2048
+    img = Image.new('L', (n, n), 0)
+    d = ImageDraw.Draw(img)
+    f = ImageFont.truetype('C:/Windows/Fonts/pala.ttf', 118)
+    rng = np.random.default_rng(12)
+    left = ['ΜΝΗΜΟΣΥΝΗΣ', 'ΤΟΔΕ ΕΡΓΟΝ', 'ΕΠΕΙ ΑΝ', 'ΜΕΛΛΗΙΣΙ', 'ΘΑΝΕΙΣΘΑΙ', 'ΕΙΣ ΑΙΔΑΟ', 'ΔΟΜΟΥΣ']
+    right = ['ΓΡΑΦΕ ΜΟΙ', 'ΕΝ ΦΡΑΣΙΝ', 'ΔΕΛΤΟΙΣΙ', 'ΠΑΝΘ ΟΣΑ', 'ΜΕΜΝΗΣΑΙ']
+    for x0, page in ((70, left), (1100, right)):
+        for i, line in enumerate(page):
+            x = x0
+            for ch in line:
+                d.text((x, 150 + i * 250 + rng.uniform(-9, 9)), ch, font=f, fill=255)
+                x += f.getlength(ch) * 0.93 + rng.uniform(2, 12)
+    cut = cv2.GaussianBlur(np.asarray(img, np.float32) / 255, (0, 0), 1.6)
+    ridge = cv2.GaussianBlur(cut, (0, 0), 7) * (1 - cut)
+    cloud, fine = spectrum(201, 2.6, 3, n=n), spectrum(202, 1.4, 40, n=n)
+    scrape = spectrum(203, 1.4, 4, 200, ax=0.06, ay=1.0, n=n)
+    c = mix(rgb(46, 30, 22), rgb(28, 18, 14), smooth(-1.5, 1.5, cloud + scrape * 0.4)) * (1 + fine * 0.05)[..., None]
+    c = mix(c, rgb(196, 158, 112), cut * 0.85)
+    save('wax', c, -cut * 1.6 + ridge * 1.1 + scrape * 0.12 + cloud * 0.10, 0.36 + scrape * 0.04 + cut * 0.3, 0.26, 0.5)
+
+
+ALL = [marble, limestone, walnut, bronze, leather, paper, papyrus, verde, porphyry, giallo, spines, bark, vase, weave, key, feather, wax]
 
 if __name__ == '__main__':
     OUT.mkdir(parents=True, exist_ok=True)
