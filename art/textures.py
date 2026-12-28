@@ -323,7 +323,83 @@ def spines():
     cv2.imwrite(str(OUT / 'spines_M.png'), (out * 255).astype(np.uint8)[..., ::-1], [cv2.IMWRITE_PNG_COMPRESSION, 3])
 
 
-ALL = [marble, limestone, walnut, bronze, leather, paper, papyrus, verde, porphyry, giallo, spines]
+def bark():
+    """Old olive bark: deep furrows that run up the trunk, split and rejoin."""
+    bend, bend2 = spectrum(151, 3.0, 3), spectrum(152, 2.4, 6)
+    ridge = np.abs(warp(spectrum(153, 3.0, 13, 160, ax=1.0, ay=0.11), bend * 45 + bend2 * 12, bend2 * 40))
+    small = warp(spectrum(154, 1.6, 50, 900, ax=1.0, ay=0.12), bend * 45 + bend2 * 12, bend2 * 30)
+    fine = spectrum(155, 1.0, 120)
+    lichen = smooth(1.0, 1.8, spectrum(156, 2.0, 7) + fine * 0.2)
+    crest = smooth(0.0, 1.1, ridge + small * 0.10)
+    c = mix(rgb(52, 42, 34), rgb(142, 126, 106), np.clip(crest * 0.85 + small * 0.05, 0, 1))
+    c = mix(c, rgb(150, 152, 128), lichen * crest * 0.45) * (1 + fine * 0.05)[..., None]
+    save('bark', c, crest * 1.0 + small * 0.14 + fine * 0.03, 0.88 - crest * 0.06, 0.9, 5.0)
+
+
+def vase():
+    """The paint of a black-figure amphora, wrapped once around it; the foot is at the bottom."""
+    W, H = 4096, 2048
+    img = Image.new('L', (W * 2, H * 2), 0)  # white is glaze, drawn double size and shrunk
+    d = ImageDraw.Draw(img)
+    X, Y = (lambda u: u * W * 2), (lambda v: (1 - v) * H * 2)
+
+    def band(a, b, ink=255):
+        d.rectangle([0, Y(b), W * 2, Y(a)], fill=ink)
+
+    def spot(x, y, a, b, turn=0.0, ink=255):
+        t = np.linspace(0, 2 * np.pi, 40)
+        px, py = np.cos(t) * a, np.sin(t) * b
+        c, s = np.cos(turn), np.sin(turn)
+        d.polygon([(x + u * c - v * s, y + u * s + v * c) for u, v in zip(px, py)], fill=ink)
+    for a, b in ((0, .13), (.19, .2), (.32, .335), (.345, .35), (.425, .43), (.435, .445), (.63, .635), (.645, .655), (.86, 1)):
+        band(a, b)
+    for i in range(28):
+        x = X((i + .5) / 28)
+        d.polygon([(x - 104, Y(.2)), (x + 104, Y(.2)), (x, Y(.315))], fill=255)
+    for i in range(48):
+        spot(X((i + .5) / 48), Y(.70), 48, 150)
+    for i in range(32):
+        x, b, t = X(i / 32), Y(.362), Y(.416)
+        d.line([(x, b), (x, t), (x + 184, t), (x + 184, b - 52), (x + 88, b - 52), (x + 88, t + 64)], fill=255, width=26, joint='curve')
+        d.line([(x, b), (x + 256, b)], fill=255, width=26)
+    # An olive branch around the belly, between two of Athena's owls
+    wave = lambda u: Y(.54) + np.sin(u * 2 * np.pi * 8) * 84
+    d.line([(X(u), wave(u)) for u in np.linspace(0, 1, 800)], fill=255, width=24)
+    for i in range(80):
+        u, up = (i + .5) / 80, 1 if i % 2 else -1
+        if min(abs(u - 0.25), abs(u - 0.75)) < 0.066:
+            continue
+        spot(X(u) + 60, wave(u) - 88 * up, 122, 32, -0.9 * up)
+        if i % 5 == 0:
+            spot(X(u) + 30, wave(u) + 84 * up, 30, 38)
+    for u in (0.25, 0.75):
+        x, y = X(u), Y(.54)
+        d.ellipse([x - 440, y - 270, x + 440, y + 270], fill=0)
+        spot(x, y + 30, 120, 205)
+        spot(x, y - 135, 128, 108)
+        for s in (-1, 1):
+            d.polygon([(x + s * 120, y - 235), (x + s * 40, y - 215), (x + s * 118, y - 150)], fill=255)
+            spot(x + s * 54, y - 140, 44, 44, ink=0)
+            spot(x + s * 54, y - 140, 20, 20)
+            d.line([(x + s * 45, y + 225), (x + s * 45, y + 258)], fill=255, width=22)
+        d.polygon([(x - 16, y - 118), (x + 16, y - 118), (x, y - 70)], fill=0)
+        for k in range(4):
+            for j in range(-2, 3):
+                spot(x + j * 38 + (k % 2) * 19, y - 5 + k * 44, 9, 13, ink=0)
+        d.line([(x - 330, y + 262), (x + 330, y + 262)], fill=255, width=18)
+    g = np.asarray(img.resize((W, H), Image.LANCZOS), np.float32) / 255
+    tone, fine = spectrum(161, 2.4, 3)[:H], spectrum(162, 1.2, 60)[:H]
+    wheel = spectrum(163, 1.4, 20, 400, ax=0.01, ay=1.0)[:H]
+    chip = smooth(2.1, 2.5, spectrum(164, 1.5, 20)[:H] + fine * 0.25)
+    g = g * (1 - chip)
+    c = mix(rgb(186, 92, 46), rgb(158, 74, 36), smooth(-1.5, 1.5, tone + wheel * 0.5)) * (1 + fine * 0.03)[..., None]
+    c = mix(c, mix(rgb(24, 19, 17), rgb(46, 31, 24), smooth(0.2, 2.4, tone)), g)
+    cv2.imwrite(str(OUT / 'vase_C.png'), (np.clip(c, 0, 1) * 255).astype(np.uint8)[..., ::-1], [cv2.IMWRITE_PNG_COMPRESSION, 3])
+    rough = np.clip(0.62 - g * 0.36 + fine * 0.02, 0, 1)
+    cv2.imwrite(str(OUT / 'vase_R.png'), (np.stack([rough * 0 + 1, rough, g], -1) * 255).astype(np.uint8)[..., ::-1], [cv2.IMWRITE_PNG_COMPRESSION, 3])
+
+
+ALL = [marble, limestone, walnut, bronze, leather, paper, papyrus, verde, porphyry, giallo, spines, bark, vase]
 
 if __name__ == '__main__':
     OUT.mkdir(parents=True, exist_ok=True)

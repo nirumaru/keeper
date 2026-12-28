@@ -1,10 +1,10 @@
-"""Models one bay of the library, and the plain room around it.
+"""Models the library: ten bays around a pool, under a dome.
 
-    blender -b --factory-startup --python bay.py
+    blender -b --factory-startup --python library.py
 
-The room's axis is the origin, Z is up, and the bay faces the centre from +X. Units are metres.
-Every piece keeps the room's axis as its origin, so turning copies by 36 degrees makes the
-other nine bays. Books, scrolls and other loose copies are listed in out/layout.json.
+The room's axis is the origin and Z is up. Units are metres. Each piece is modelled in the bay
+that faces the centre from +X and keeps the room's axis as its origin, so turning copies of it
+fills the room. out/layout.json lists the turns, and the place of every book and scroll.
 """
 import json
 import math
@@ -22,12 +22,16 @@ TAU = math.tau
 BAYS = 10
 BAY = TAU / BAYS
 HALF = BAY / 2
-END = HALF + 0.0503  # where the finished bay stops, just past its columns
 CASE_R = 11.3
 WALL_R = 11.9
 GALLERY = 7.3
 DOME_Z, DOME_R, OCULUS_R = 12.1, 11.3, 2.2
+POOL_R = 2.38
 CASE_W = 2 * CASE_R * math.tan(BAY / 6)
+# The door belongs to Mnemosyne, Memory herself. Her nine daughters follow in Hesiod's order,
+# from left to right as you stand in the room.
+NAMES = ['ΜΝΗΜΟΣΥΝΗ', 'ΚΛΕΙΩ', 'ΕΥΤΕΡΠΗ', 'ΘΑΛΕΙΑ', 'ΜΕΛΠΟΜΕΝΗ', 'ΤΕΡΨΙΧΟΡΗ', 'ΕΡΑΤΩ', 'ΠΟΛΥΜΝΙΑ', 'ΟΥΡΑΝΙΑ', 'ΚΑΛΛΙΟΠΗ']
+TURNS = [-(i - 1) * BAY for i in range(BAYS)]
 rnd = random.Random(1901)
 START = time.time()
 
@@ -211,8 +215,9 @@ def soft_box(w, d, h, bevel, seg):
 
 
 COLOURS = dict(limestone=(.72, .62, .48), marble=(.82, .78, .72), verde=(.03, .1, .06), porphyry=(.16, .04, .05), giallo=(.7, .42, .15),
-               walnut=(.14, .06, .03), bronze=(.5, .3, .13), gold=(.8, .5, .16), lapis=(.02, .05, .2), leather=(.25, .07, .04),
-               paper=(.7, .55, .33), papyrus=(.6, .42, .2), linen=(.6, .5, .35), flame=(1, .5, .1), grout=(.12, .1, .08), plain=(.72, .62, .48))
+               walnut=(.14, .06, .03), bronze=(.5, .3, .13), gold=(.8, .5, .16), gilt=(.8, .5, .16), lapis=(.02, .05, .2), leather=(.25, .07, .04),
+               paper=(.7, .55, .33), papyrus=(.6, .42, .2), linen=(.6, .5, .35), flame=(1, .5, .1), grout=(.12, .1, .08), plain=(.72, .62, .48), bark=(.2, .15, .1), soil=(.08, .05, .03), leaf=(.13, .17, .07),
+               water=(.05, .1, .1), clay=(.4, .15, .06), glaze=(.02, .015, .012))
 
 
 def material(name):
@@ -273,23 +278,14 @@ def beads(piece, mat, radius, z, r, a0, a1, turn=place):
 # ---------------------------------------------------------------- architecture
 
 def entablature():
-    end = END
-    body = Piece('Entablature', 'limestone', 'verde', 'gold')
+    end = HALF
+    body = Piece('Entablature', 'limestone', 'verde')
     lower = [(9.97, 6.38), (9.91, 6.37), (9.91, 6.325), (9.935, 6.31), (9.935, 6.19), (9.96, 6.175), (9.96, 6.085), (9.985, 6.07), (9.985, 6.0), (10.7, 6.0), (WALL_R, 6.0)]
     upper = [(WALL_R, GALLERY), (9.50, GALLERY), *arc(9.50, 7.285, 0.015, 0.015, 90, 180, 3), (9.485, 7.26), *arc(9.56, 7.17, 0.075, 0.08, 180, 250, 8),
              (9.545, 7.085), (9.56, 7.08), (9.56, 6.985), (9.575, 6.975), (9.80, 6.975), (9.80, 6.965), *arc(9.86, 6.965, 0.055, 0.05, 180, 270, 6), (9.90, 6.913), (9.90, 6.835), (9.95, 6.825), (9.95, 6.82)]
-    seg = 72
-    for a0, a1, s in ((-HALF, HALF, seg), (-end, -HALF, 6), (HALF, end, 6)):
-        body.revolve(upper, a0, a1, s, 'limestone')
-        body.revolve([(9.95, 6.82), (9.95, 6.38)], a0, a1, s, 'verde')
-        body.revolve(lower, a0, a1, s, 'limestone')
-    whole = upper + lower
-    for a, rev in ((-end, False), (end, True)):
-        pts = [(r * math.cos(a), r * math.sin(a), z) for r, z in whole]
-        idx = list(range(len(pts)))
-        if rev:
-            idx.reverse()
-        body.raw(pts, [idx], [(whole[i][0], whole[i][1]) for i in idx], 'limestone')
+    body.revolve(upper, -end, end, 72, 'limestone')
+    body.revolve([(9.95, 6.82), (9.95, 6.38)], -end, end, 72, 'verde')
+    body.revolve(lower, -end, end, 72, 'limestone')
     eggs(body, 'limestone', 9.835, 6.945, 0.105, 0.062, -end, end)
     n = 64
     for i in range(n):
@@ -297,24 +293,31 @@ def entablature():
         body.box(0.075, 0.13, 0.072, 0, 0, 0, 0.004, 'limestone', place(a, 9.86, 6.874))
     beads(body, 'limestone', 9.925, 6.315, 0.011, -end, end)
     beads(body, 'limestone', 9.95, 6.18, 0.009, -end, end)
-    # Kleio, the Muse of history, in gilded bronze
-    letters = text_shapes('ΚΛΕΙΩ', 0.43, 0.010, 0.006)
-    gap, widths = 0.24, [max(p[0] for p in v) - min(p[0] for p in v) for v, _ in letters]
-    x = -(sum(widths) + gap * (len(letters) - 1)) / 2
-    for (v, f), w in zip(letters, widths):
-        left = min(p[0] for p in v)
-        m = place(-(x + w / 2) / 9.95, 9.95, 6.452)
-        pts = [(p[0] - left - w / 2, -p[2] - 0.004, p[1]) for p in v]
-        body.raw(pts, f, [(pts[i][0], pts[i][2]) for face in f for i in face], 'gold', m)
-        x += w + gap
     body.build()
+
+
+def names():
+    """The Muse of each bay, in gilded bronze."""
+    for i, name in enumerate(NAMES):
+        p = Piece(f'Name{i}', 'gilt')
+        letters = text_shapes(name, 0.43, 0.010, 0.006)
+        widths = [max(q[0] for q in v) - min(q[0] for q in v) for v, _ in letters]
+        gap = min(0.24, (4.7 - sum(widths)) / (len(letters) - 1))
+        x = -(sum(widths) + gap * (len(letters) - 1)) / 2
+        for (v, f), w in zip(letters, widths):
+            left = min(q[0] for q in v)
+            m = place(-(x + w / 2) / 9.95, 9.95, 6.452)
+            pts = [(q[0] - left - w / 2, -q[2] - 0.004, q[1]) for q in v]
+            p.raw(pts, f, [(pts[k][0], pts[k][2]) for face in f for k in face], 'gilt', m)
+            x += w + gap
+        p.build()
 
 
 def column():
     p = Piece('Column', 'marble')
     p.box(0.94, 0.94, 0.13, 0, 0, 0.065, 0.007)
     p.revolve([(0.36, 0.13), *arc(0.4, 0.185, 0.058, 0.055, -90, 90, 14), (0.385, 0.24), (0.385, 0.252), *arc(0.405, 0.291, 0.045, 0.036, 250, 110, 12), (0.378, 0.33), (0.378, 0.337),
-               *arc(0.375, 0.365, 0.034, 0.028, -90, 90, 12), (0.362, 0.393), (0.362, 0.402), (0.345, 0.41)], seg=96)
+               *arc(0.375, 0.365, 0.034, 0.028, -90, 90, 12), (0.362, 0.393), (0.362, 0.402), (0.345, 0.41), (0.28, 0.412)], seg=96)
     flutes, per = 24, 14
     rows = np.unique(np.concatenate([np.linspace(0, 0.03, 12), np.linspace(0.03, 0.97, 40), np.linspace(0.97, 1, 12)]))
     a = np.linspace(0, TAU, flutes * per + 1)
@@ -360,15 +363,13 @@ def column():
     for w, d, h, z in ((0.80, 0.70, 0.030, 5.885), (0.835, 0.735, 0.020, 5.905), (0.87, 0.77, 0.022, 5.925), (0.90, 0.80, 0.066, 5.967)):
         p.box(w, d, h, 0, 0, z, 0.007, seg=3)
     ob = p.build()
-    # Both columns of the bay in one piece
     two = Piece('Columns', 'marble')
     me = ob.data
     me.calc_loop_triangles()
     v = [tuple(q.co) for q in me.vertices]
     f = [list(q.vertices) for q in me.polygons]
     uv = [tuple(l.uv) for l in me.uv_layers[0].data]
-    for k, a in enumerate((-HALF, HALF)):
-        two.raw(v, f, [(x + k * 1.37, y + k * 0.61) for x, y in uv], None, place(a, 10.3))
+    two.raw(v, f, uv, None, place(-HALF, 10.3))
     bpy.data.objects.remove(ob)
     del Piece.made['Column']
     two.build()
@@ -377,7 +378,7 @@ def column():
 def piers():
     """Stone behind the columns, and the pilasters of the gallery."""
     p = Piece('Piers', 'limestone', 'marble')
-    for a in (-HALF, HALF):
+    for a in (-HALF,):
         m = place(a, 11.3)
         p.box(1.18, 0.62, 6.0, 0, 0.27, 3.0, 0.012, 'limestone', m)
         p.box(1.24, 0.66, 0.30, 0, 0.25, 0.15, 0.012, 'limestone', m)
@@ -392,11 +393,11 @@ def piers():
 
 
 def upper_cornice():
-    end = END
+    end = HALF
     p = Piece('Cornice', 'limestone')
     pr = [(WALL_R, DOME_Z), (10.80, DOME_Z), (10.79, 12.09), (10.79, 11.98), *arc(10.88, 11.87, 0.09, 0.10, 175, 260, 8), (10.87, 11.76), (10.87, 11.70), (10.99, 11.69), (10.99, 11.67),
           (11.09, 11.66), (11.09, 11.52), (11.13, 11.51), (11.13, 11.42), (11.10, 11.41), (11.10, 11.36), (11.13, 11.35), (11.13, 11.3), (WALL_R, 11.3)]
-    p.revolve(pr, -end, end, 72, caps=True)
+    p.revolve(pr, -end, end, 72)
     n = 48
     for i in range(n):
         p.box(0.09, 0.13, 0.11, 0, 0, 0, 0.005, None, place(-end + (i + 0.5) * 2 * end / n, 11.05, 11.59))
@@ -468,18 +469,10 @@ def dome():
     s.build()
 
 
-def rest_of_room():
-    """Bare stone where the other nine bays will stand."""
-    p = Piece('Room', 'plain')
-    a0, a1 = END, TAU - END
-    p.revolve([(WALL_R, DOME_Z), (10.9, DOME_Z), (10.9, 11.3), (11.3, 11.28), (11.3, GALLERY), (9.6, GALLERY), (9.6, 6.9), (9.97, 6.85), (9.97, 6.0), (11.3, 5.98), (11.3, 0), (WALL_R, 0)], a0, a1, 200, caps=True)
-    band = [(math.cos(f) * DOME_R, DOME_Z + math.sin(f) * DOME_R) for f in np.linspace(math.acos(OCULUS_R / DOME_R), 0, 48)]
-    p.revolve([*band, (10.9, DOME_Z)], HALF, TAU - HALF, 200)
+def wall():
+    p = Piece('Wall', 'plain')
+    p.revolve([(WALL_R - 0.02, DOME_Z), (WALL_R - 0.02, 0)], seg=200)
     p.build()
-    # The wall behind the bay's bookcases
-    b = Piece('Back', 'plain')
-    b.revolve([(WALL_R - 0.02, DOME_Z), (WALL_R - 0.02, 0)], -HALF - 0.06, HALF + 0.06, 40)
-    b.build()
 
 
 def balustrade():
@@ -492,7 +485,7 @@ def balustrade():
     p.tube([pt(t, 0.115) for t in a], 0.016, 10)
     n = 6
     w = BAY * r / n
-    for i in range(n + 1):
+    for i in range(n):
         m = place(-HALF + i * BAY / n, r, z)
         p.revolve([(0.0, 0), (0.045, 0), (0.045, 0.02), (0.030, 0.035), (0.018, 0.06), (0.016, 0.11), *arc(0.016, 0.115, 0.012, 0.02, -80, 80, 6), (0.014, 0.15), (0.013, 0.5),
                    *arc(0.013, 0.54, 0.013, 0.03, -80, 80, 8), (0.013, 0.60), (0.014, 0.93), (0.022, 0.96), (0.026, 1.0)], seg=20, matrix=m)
@@ -602,11 +595,7 @@ def floor():
                 ring_piece(r0 + h * i, r0 + h * (i + 1), -HALF + da * k, -HALF + da * e, line if full[k] == '#' else ground, joint=0.0005)
                 k = e
 
-    # Middle of the room: plain wedges
-    for i, (r0, r1) in enumerate(((0.35, 1.1), (1.1, 1.95), (1.95, 2.78))):
-        band(r0, r1, (1, 2, 3)[i], 'pale')
-    ring_piece(0.0001, 0.35, -HALF, HALF, 'green')
-    band(2.78, 2.90, 2, 'gold')
+    band(2.70, 2.90, 2, 'gold')
     meander(2.90, 3.44, 4, 'pale', 'red')
     band(3.44, 3.56, 2, 'gold')
     band(3.56, 3.885, 3, 'pale')
@@ -638,13 +627,235 @@ def floor():
         for i in range(5):
             s = -HALF + off + BAY * i / 5
             ring_piece(a, b, s, min(HALF, s + BAY / 5), 'pale')
-    p.revolve([(11.95, -0.004), (0.0, -0.004)], -HALF, HALF, 40, 'grout')
+    p.revolve([(11.95, -0.004), (2.70, -0.004)], -HALF, HALF, 40, 'grout')
     p.build(sharp=20)
 
-    # Bare paving for the rest of the room
-    q = Piece('Paving', 'plain')
-    q.revolve([(11.95, 0.0), (0.001, 0.0)], HALF, TAU - HALF, 200)
-    q.build()
+
+# ---------------------------------------------------------------- the middle of the room
+
+def pool():
+    p = Piece('Pool', 'marble')
+    p.revolve([(2.72, -0.01), (2.72, 0.05), *arc(2.695, 0.06, 0.025, 0.025, 0, 90, 5), (2.43, 0.085), *arc(2.43, 0.06, 0.05, 0.025, 90, 180, 5), (POOL_R, -0.55)], seg=192, mat='marble')
+    p.revolve([(POOL_R, -0.55), (0.9, -0.55)], seg=96, mat='marble')
+    p.build()
+    w = Piece('Water', 'water')
+    w.revolve([(POOL_R + 0.004, -0.03), (0.9, -0.03)], seg=96)
+    w.build()
+
+
+def tree():
+    """An old olive, Athena's tree, on a small island in the pool."""
+    r = random.Random(4242)
+    p = Piece('Olive', 'bark')
+    leaves = []
+    up = Vector((0, 0, 1))
+    wander = lambda s: Vector((r.uniform(-s, s), r.uniform(-s, s), r.uniform(-s, s)))
+
+    def limb(pts, radii, sides, rough, twist, fine):
+        """A branch through the points, swelling and twisting like old olive wood."""
+        k = len(pts)
+        t = np.linspace(0, k - 1, (k - 1) * fine + 1)
+        P = np.array([tuple(q) for q in pts])
+        q = np.concatenate([[2 * P[0] - P[1]], P, [2 * P[-1] - P[-2]]])
+        i = np.minimum(t.astype(int), k - 2)
+        f = (t - i)[:, None]
+        a, b, c, d = q[i], q[i + 1], q[i + 2], q[i + 3]
+        line = 0.5 * (2 * b + (c - a) * f + (2 * a - 5 * b + 4 * c - d) * f ** 2 + (3 * b - a - 3 * c + d) * f ** 3)
+        rad = np.interp(t, np.arange(k), radii)
+        n, v, rows, uv = Vector((1, 0, 0)), 0.0, [], []
+        ang = np.linspace(0, TAU, sides + 1)
+        for j in range(len(line)):
+            tan = Vector(line[min(j + 1, len(line) - 1)] - line[max(j - 1, 0)]).normalized()
+            if j == 0 and abs(tan.x) > 0.8:
+                n = Vector((0, 1, 0))
+            n = (n - tan * n.dot(tan)).normalized()
+            e = tan.cross(n)
+            if j:
+                v += float(np.linalg.norm(line[j] - line[j - 1]))
+            w = ang + twist * v
+            bulge = 1 + rough * (np.sin(w * 3) * 0.5 + np.sin(w * 5 + 1.3 + v) * 0.32 + np.sin(w * 2 + v * 5) * 0.4 + np.sin(w * 9 + v * 3) * 0.16 + np.sin(w * 4 - v * 11) * 0.12)
+            q = rad[j] * bulge
+            rows.append(line[j] + np.outer(np.cos(ang) * q, tuple(n)) + np.outer(np.sin(ang) * q, tuple(e)))
+            uv.append(np.stack([ang / TAU * max(0.12, TAU * radii[0]), np.full(sides + 1, v)], -1))
+        p.grid(rows, uv)
+
+    def leaf(at, along):
+        out = (wander(1) + along * 0.75 + Vector((0, 0, 0.12))).normalized()
+        side = out.cross(up).normalized()
+        face = (side.cross(out) + side * r.uniform(-0.7, 0.7)).normalized()
+        side = out.cross(face).normalized()
+        leaves.append((at, out, side, face, r.uniform(0.055, 0.09), r.random()))
+
+    def grow(start, way, length, radius, level):
+        steps = 12 if level == 0 else 7 if level < 3 else 4
+        pts, radii = [start], [radius]
+        d = way.normalized()
+        end = 0.62 if level == 0 else 0.5
+        for i in range(1, steps + 1):
+            d = (d + wander(0.16 if level == 0 else 0.2) + up * (0.07 if level < 2 else -0.05 if level > 3 else 0.02)).normalized()
+            pts.append(pts[-1] + d * (length / steps))
+            radii.append(radius * (1 - i / steps * (1 - end)))
+        if level == 0:
+            for i, k in enumerate((1.9, 1.38, 1.12)):
+                radii[i] *= k
+        limb(pts, radii, (112, 40, 28, 12, 7, 5)[level], (0.24, 0.16, 0.12, 0.06, 0, 0)[level], 2.1 if level == 0 else 0.8, (10, 6, 5, 3, 2, 1)[level])
+        if level >= 4:
+            for _ in range(38 if level == 5 else 16):
+                t = r.random() * steps
+                k = min(steps - 1, int(t))
+                leaf(pts[k].lerp(pts[k + 1], t - k), d)
+        if level == 5:
+            return
+        kids = 4 if level == 0 else 3 if level < 3 else 4
+        phase = r.random() * TAU
+        for i in range(kids):
+            t = r.uniform(0.78, 1) if level == 0 else 1 if i == 0 else r.uniform(0.4, 1)
+            k = min(steps, max(1, round(t * steps)))
+            side = Vector((math.cos(phase + i / kids * TAU), math.sin(phase + i / kids * TAU), 0))
+            side = (side - d * side.dot(d)).normalized()
+            nd = d + side * (r.uniform(0.75, 1.15) if level == 0 else r.uniform(0.5, 1.05))
+            grow(pts[k], nd, length * (0.74 if level == 0 else r.uniform(0.6, 0.76)), radii[k] * (0.82 if i == 0 else r.uniform(0.55, 0.72)), level + 1)
+
+    grow(Vector((-0.04, -0.02, 0.06)), Vector((0.22, 0.1, 1)), 1.98, 0.21, 0)
+    p.build(sharp=60)
+    # Each leaf is folded along its midrib and curls at the tip
+    q = Piece('Leaves', 'leaf')
+    shape = np.array([(0, 0, 0), (0.10, 0.30, 0.03), (0, 0.32, 0), (-0.10, 0.30, 0.03), (0.105, 0.62, 0.02), (0, 0.65, -0.015), (-0.105, 0.62, 0.02), (0, 1, -0.07)])
+    faces = [[0, 1, 2], [0, 2, 3], [1, 4, 5, 2], [2, 5, 6, 3], [4, 7, 5], [5, 7, 6]]
+    for at, out, side, face, size, dye in leaves:
+        v = np.array(at) + size * (shape[:, :1] * np.array(side) + shape[:, 1:2] * np.array(out) + shape[:, 2:] * np.array(face))
+        q.raw(v, faces, [(dye, float(shape[i][1])) for f in faces for i in f])
+    print(len(leaves), 'leaves')
+    q.build(sharp=80)
+    s = Piece('Island', 'marble', 'soil')
+    s.revolve([(0.95, -0.56), (0.95, -0.02), *arc(0.95, 0.03, 0.05, 0.05, -90, 90, 10), (0.94, 0.095), (0.93, 0.20), (0.945, 0.215), *arc(0.955, 0.265, 0.045, 0.045, -70, 90, 10), (0.84, 0.31), (0.825, 0.30), (0.82, 0.20)], seg=128, mat='marble')
+    beads(s, 'marble', 0.945, 0.222, 0.010, 0, TAU, lambda a, q, z: Matrix.Rotation(a, 4, 'Z') @ Matrix.Translation((q, 0, z)) @ Matrix.Rotation(math.pi / 2, 4, 'Z'))
+    a, k = np.linspace(0, TAU, 129), np.linspace(0, 1, 25)
+    q = 0.83 * (1 - k)[:, None] * np.ones_like(a)[None]
+    bump = 0.012 * np.sin(a * 7 + k[:, None] * 9) + 0.010 * np.sin(a * 13 - k[:, None] * 17) + 0.008 * np.sin(a * 3 + k[:, None] * 31)
+    z = 0.265 + 0.10 * k[:, None] ** 0.8 + bump * np.sin(k[:, None] * math.pi)
+    X, Y = np.cos(a) * q, np.sin(a) * q
+    s.grid(np.stack([X, Y, z], -1), np.stack([X, Y], -1), 'soil')
+    s.build()
+
+
+# ---------------------------------------------------------------- the door, and things to find
+
+def door():
+    """Mnemosyne's bay: bronze doors in a marble frame, between panels of coloured stone."""
+    p = Piece('Door', 'limestone', 'marble', 'bronze', 'porphyry', 'verde')
+    W = CASE_W
+    for k in (-1, 1):
+        m = place(k * BAY / 3, CASE_R)
+        p.box(W + 0.02, 0.30, 6.0, 0, 0.15, 3.0, 0.004, 'limestone', m)
+        p.box(W, 0.05, 0.86, 0, -0.02, 0.43, 0.006, 'marble', m)
+        p.box(W, 0.09, 0.14, 0, -0.04, 0.07, 0.008, 'marble', m)
+        for h, d, z in ((0.035, 0.09, 0.878), (0.025, 0.07, 0.850), (0.020, 0.11, 0.905)):
+            p.box(W, d, h, 0, -d / 2 + 0.01, z, 0.008, 'marble', m, seg=3)
+        p.box(1.36, 0.02, 3.86, 0, -0.004, 3.32, 0.002, 'porphyry', m)
+        p.box(0.92, 0.02, 0.92, 0, -0.012, 3.32, 0.004, 'verde', m @ Matrix.Translation((0, 0, 3.32)) @ Matrix.Rotation(math.pi / 4, 4, 'Y') @ Matrix.Translation((0, 0, -3.32)))
+        for w, d, off in ((0.11, 0.055, 0.0), (0.035, 0.085, 0.045), (0.025, 0.070, -0.05)):
+            for s in (-1, 1):
+                p.box(w, d, 3.96 + 2 * off + w, s * (0.735 + off), -d / 2 + 0.005, 3.32, 0.010, 'marble', m, seg=3)
+                p.box(1.47 + 2 * off + w, d, w, 0, -d / 2 + 0.005, 3.32 + s * (1.98 + off), 0.010, 'marble', m, seg=3)
+    m = place(0, CASE_R)
+    p.box(W + 0.02, 0.30, 1.30, 0, 0.15, 5.35, 0.004, 'limestone', m)
+    p.box(2.7, 0.62, 0.035, 0, 0.0, 0.0175, 0.010, 'marble', m, seg=3)
+    # Frame in three steps, then a hood on two scrolls
+    for w, d, x in ((0.27, 0.20, 1.055), (0.19, 0.24, 1.095), (0.05, 0.28, 1.165)):
+        for s in (-1, 1):
+            p.box(w, d, 4.70 + (x - 1.055), s * x, 0.10 - d / 2, (4.70 + (x - 1.055)) / 2, 0.008, 'marble', m, seg=3)
+        p.box(2 * x + w, d, w, 0, 0.10 - d / 2, 4.60 + (x - 0.92), 0.008, 'marble', m, seg=3)
+    p.box(2.42, 0.18, 0.22, 0, 0.02, 4.99, 0.004, 'verde', m)
+    for w, d, h, z in ((2.46, 0.24, 0.03, 5.115), (2.54, 0.32, 0.05, 5.155), (2.70, 0.46, 0.055, 5.21), (2.76, 0.52, 0.03, 5.25), (2.82, 0.58, 0.03, 5.28)):
+        p.box(w, d, h, 0, 0.10 - d / 2, z, 0.010, 'marble', m, seg=3)
+    for i in range(30):
+        p.box(0.045, 0.05, 0.045, -1.22 + 2.44 * i / 29, -0.17, 5.108, 0.003, 'marble', m)
+    for s in (-1, 1):
+        x0 = s * 0.462
+        p.box(0.916, 0.07, 4.56, x0, 0.125, 2.315, 0.006, 'bronze', m)
+        for row in range(4):
+            z = 0.66 + row * 1.105
+            for w, d, h, y in ((0.70, 0.030, 0.94, 0.085), (0.60, 0.050, 0.84, 0.083)):
+                for e in (-1, 1):
+                    p.box(0.035, d, h, x0 + e * (w / 2), y, z, 0.010, 'bronze', m, seg=3)
+                    p.box(w + 0.035, d, 0.035, x0, y, z + e * (h / 2), 0.010, 'bronze', m, seg=3)
+            p.box(0.46, 0.035, 0.70, x0, 0.086, z, 0.014, 'bronze', m, seg=4)
+            if row != 1:
+                # A rosette
+                for q in range(12):
+                    t = TAU * q / 12
+                    p.ball((x0 + math.cos(t) * 0.085, 0.066, z + math.sin(t) * 0.085), (0.026, 0.012, 0.026), 'bronze', m, 12, 8)
+                p.ball((x0, 0.066, z), (0.042, 0.026, 0.042), 'bronze', m, 20, 12)
+                p.tube([(x0 + math.cos(t) * 0.135, 0.068, z + math.sin(t) * 0.135) for t in np.linspace(0, TAU, 49)], 0.008, 8, 'bronze', m, close=False)
+            for e in (-1, 1):
+                for dz in (-0.5525, 0.0):
+                    p.ball((x0 + e * 0.415, 0.088, z + dz), (0.024, 0.020, 0.024), 'bronze', m, 16, 10)
+        # Ring pulls
+        z = 0.66 + 1.105
+        p.revolve([(0.0, 0), (0.095, 0), (0.092, 0.010), (0.070, 0.016), (0.062, 0.028), (0.040, 0.040), (0.0, 0.046)][::1], seg=40, mat='bronze', matrix=m @ Matrix.Translation((x0, 0.072, z + 0.10)) @ Matrix.Rotation(math.pi / 2, 4, 'X'))
+        p.tube([(x0 + math.cos(t) * 0.115, 0.012 + 0.012 * math.sin(t), z + math.sin(t) * 0.115 - 0.005) for t in np.linspace(0, TAU, 49)], 0.0125, 12, 'bronze', m, close=False)
+        p.tube([(x0 - 0.02, 0.012, z + 0.108), (x0, 0.010, z + 0.112), (x0 + 0.02, 0.012, z + 0.108)], 0.018, 12, 'bronze', m)
+    p.box(0.045, 0.05, 4.56, 0, 0.085, 2.315, 0.012, 'bronze', m, seg=3)
+    p.build()
+
+
+VASE = HALF - 0.092
+
+
+def amphora():
+    """A black-figure amphora beside a column."""
+    p = Piece('Amphora', 'clay', 'glaze')
+    m = place(0, 10.12) @ Matrix.Diagonal((1.15, 1.15, 1.15, 1))
+    pr = np.array([(0.13, 0), (0.135, 0.03), (0.1, 0.05), (0.09, 0.07), (0.13, 0.16), (0.2, 0.3), (0.25, 0.44), (0.265, 0.56), (0.25, 0.66), (0.2, 0.75), (0.13, 0.81), (0.1, 0.86), (0.095, 0.97), (0.13, 1.0), (0.145, 1.02), (0.145, 1.05), (0.115, 1.055), (0.1, 1.0), (0.08, 0.9)])
+    t = np.concatenate([[0], np.cumsum(np.sqrt(np.hypot(*np.diff(pr, axis=0).T)))])
+    # A smooth curve through the outline
+    line = []
+    for i in range(len(pr) - 1):
+        a, b, c, d = pr[max(i - 1, 0)], pr[i], pr[i + 1], pr[min(i + 2, len(pr) - 1)]
+        ta, tb, tc, td = t[max(i - 1, 0)], t[i], t[i + 1], t[min(i + 2, len(pr) - 1)]
+        mb = (c - a) / (tc - ta) * (tc - tb)
+        mc = (d - b) / (td - tb) * (tc - tb)
+        for f in np.linspace(0, 1, 9)[:-1]:
+            line.append((2 * f ** 3 - 3 * f ** 2 + 1) * b + (f ** 3 - 2 * f ** 2 + f) * mb + (3 * f ** 2 - 2 * f ** 3) * c + (f ** 3 - f ** 2) * mc)
+    line.append(pr[-1])
+    line = np.array(line)
+    a = np.linspace(0, TAU, 97)
+    P = np.stack([np.outer(line[:, 0], np.cos(a)), np.outer(line[:, 0], np.sin(a)), np.repeat(line[:, 1:], 97, 1)], -1)
+    UV = np.stack([np.repeat(a[None] / TAU, len(line), 0), np.repeat(np.clip(line[:, 1:] / 1.055, 0, 1), 97, 1)], -1)
+    p.grid(P, UV, 'clay', m)
+    p.revolve([(0.08, 0.9), (0.0, 0.89)], seg=48, mat='glaze', matrix=m)
+    for s in (-1, 1):
+        pts = [(s * (0.095 + 0.14 * math.sin(k * 1.75)), 0, 0.965 - 0.215 * k ** 1.7 + 0.02 * math.sin(k * math.pi)) for k in np.linspace(0, 1, 25)]
+        p.tube(pts, 0.017, 14, 'glaze', m)
+    p.build(sharp=45)
+
+
+def armillary():
+    """Urania's armillary sphere."""
+    p = Piece('Armillary', 'bronze', 'gold')
+    m = place(0, 8.9)
+    p.revolve([(0.34, 0), (0.34, 0.04), (0.325, 0.055), (0.30, 0.07), (0.12, 0.12), (0.07, 0.2), (0.05, 0.32), *arc(0.05, 0.42, 0.05, 0.07, -80, 80, 12), (0.045, 0.52), (0.04, 0.72), *arc(0.045, 0.77, 0.035, 0.03, -80, 80, 8), (0.0, 0.81)], seg=72, mat='bronze', matrix=m)
+    p.tube([(math.cos(t) * 0.62, 0, 1.42 + math.sin(t) * 0.62) for t in np.linspace(math.pi, TAU, 65)], 0.020, 14, 'bronze', m)
+    for s in (-1, 1):
+        p.ball((s * 0.62, 0, 1.44), (0.034, 0.034, 0.034), 'bronze', m, 20, 12)
+    tilt = m @ Matrix.Translation((0, 0, 1.42)) @ Matrix.Rotation(math.radians(32), 4, 'Y')
+
+    def hoop(R, t, w, turn=Matrix(), z=0.0, mat='bronze'):
+        p.revolve([(R + t, z - w), (R + t, z + w), (R - t, z + w), (R - t, z - w), (R + t, z - w)], seg=128, mat=mat, matrix=tilt @ turn)
+    X = lambda d: Matrix.Rotation(math.radians(d), 4, 'X')
+    hoop(0.565, 0.009, 0.036, X(90))
+    hoop(0.565, 0.009, 0.036, Matrix.Rotation(math.pi / 2, 4, 'Z') @ X(90))
+    hoop(0.575, 0.009, 0.030)
+    hoop(0.590, 0.007, 0.055, X(23.4), mat='gold')
+    for s in (-1, 1):
+        hoop(0.523, 0.008, 0.018, z=s * 0.228)
+        hoop(0.235, 0.008, 0.018, z=s * 0.518)
+    p.tube([(0, 0, -0.68), (0, 0, 0.68)], 0.009, 12, 'bronze', tilt)
+    p.ball((0, 0, 0), (0.078, 0.078, 0.078), 'gold', tilt, 40, 24)
+    for s in (-1, 1):
+        p.ball((0, 0, s * 0.69), (0.022, 0.022, 0.022), 'gold', tilt, 16, 10)
+    p.build()
 
 
 # ---------------------------------------------------------------- bookcases
@@ -819,6 +1030,8 @@ def fill(frame, z, height):
 
 
 def bookcase(p, angle, z0, total, plinth, count):
+    """Builds one bookcase and returns its shelves as (height, room above)."""
+    shelves = []
     m = place(angle, CASE_R, z0)
     W, D = CASE_W, 0.36
     box = lambda w, d, h, x, y, z, bevel=0.003, grain='x', mat='walnut', seg=2: p.box(w, d, h, x, y, z, bevel, mat, m, grain, seg)
@@ -865,22 +1078,23 @@ def bookcase(p, angle, z0, total, plinth, count):
         if i:
             box(W - 0.17, D - 0.030, 0.024, 0, D / 2 - 0.004, z - 0.012, 0.002)
             box(W - 0.18, 0.010, 0.030, 0, 0.010, z - 0.013, 0.0045, seg=4)
-        fill(m, z, h - 0.027)
+        shelves.append((z, h - 0.027))
         # Numbered bronze plate on the shelf's edge
         if i:
             box(0.075, 0.003, 0.021, 0, 0.004, z - 0.013, 0.001, None, 'bronze')
         z += h
+    return shelves
 
 
 def cases():
-    p = Piece('CasesLower', 'walnut', 'gold', 'bronze')
-    for k in (-1, 0, 1):
-        bookcase(p, k * BAY / 3, 0, 5.98, 0.52, 13)
-    p.build()
-    p = Piece('CasesUpper', 'walnut', 'gold', 'bronze')
-    for k in (-1, 0, 1):
-        bookcase(p, k * BAY / 3, GALLERY, 3.92, 0.26, 9)
-    p.build()
+    for name, z0, total, plinth, count, bays in (('CasesLower', 0, 5.98, 0.52, 13, TURNS[1:]), ('CasesUpper', GALLERY, 3.92, 0.26, 9, TURNS)):
+        p = Piece(name, 'walnut', 'gold', 'bronze')
+        shelves = [bookcase(p, k * BAY / 3, z0, total, plinth, count) for k in (-1, 0, 1)][0]
+        p.build()
+        for turn in bays:
+            for k in (-1, 0, 1):
+                for z, room in shelves:
+                    fill(place(turn + k * BAY / 3, CASE_R, z0), z, room)
 
 
 def ladder():
@@ -898,9 +1112,13 @@ def ladder():
     p.build()
 
 
+BENCH = 0.155
+BENCHES = (1, 3, 5, 7, 9)
+
+
 def bench():
     p = Piece('Bench', 'marble')
-    m = place(0.155, 7.55, 0)
+    m = place(BENCH, 7.55, 0)
     for s in (-1, 1):
         p.box(0.11, 0.40, 0.34, s * 0.52, 0, 0.21, 0.010, None, m, seg=3)
         p.box(0.15, 0.44, 0.045, s * 0.52, 0, 0.0225, 0.010, None, m, seg=3)
@@ -918,13 +1136,16 @@ def bench():
     p.box(1.42, 0.46, 0.062, 0, 0, 0.431, 0.016, None, m, seg=5)
     p.build()
     top = 0.4625
-    z = top
-    for i, turn, tint in ((11, 0.06, LEATHER[5]), (8, -0.10, LEATHER[0]), (4, 0.16, LEATHER[4])):
-        w, h, d, _r = BOOKS[i]
-        f = m @ Matrix.Translation((-0.30, 0, z + w / 2)) @ Matrix.Rotation(turn, 4, 'Z')
-        put('books', f'Book{i:02d}', f, -h / 2, -d / 2, 0, math.pi / 2, tint=tint, cell=i % 4)
-        z += w + 0.0008
-    put('scrolls', 'Scroll0', m @ Matrix.Rotation(1.25, 4, 'Z'), 0.02, -0.40, top + 0.040, 0.6, tint=(1, 1, 1))
+    piles = {1: ((11, 0.06, 5), (8, -0.10, 0), (4, 0.16, 4)), 5: ((7, -0.12, 6), (3, 0.22, 2)), 7: ((10, 0.05, 9), (6, 0.3, 7), (1, -0.2, 8), (0, 0.1, 5))}
+    for bay, pile in piles.items():
+        m, z = place(BENCH + TURNS[bay], 7.55, 0), top
+        for i, turn, dye in pile:
+            w, h, d, _r = BOOKS[i]
+            f = m @ Matrix.Translation((-0.30, 0, z + w / 2)) @ Matrix.Rotation(turn, 4, 'Z')
+            put('books', f'Book{i:02d}', f, -h / 2, -d / 2, 0, math.pi / 2, tint=LEATHER[dye], cell=i % 4)
+            z += w + 0.0008
+    for bay, turn in ((1, 1.25), (3, 1.75), (9, 1.4)):
+        put('scrolls', 'Scroll0', place(BENCH + TURNS[bay], 7.55, 0) @ Matrix.Rotation(turn, 4, 'Z'), 0.02, -0.40, top + 0.040, 0.6)
 
 
 def main():
@@ -935,18 +1156,26 @@ def main():
         book(i, *b)
     for i, s in enumerate(SCROLLS):
         scroll(i, *s)
-    for f in (entablature, column, piers, upper_cornice, dome, rest_of_room, balustrade, lamp, floor, cases, ladder, bench):
+    for f in (entablature, names, column, piers, upper_cornice, dome, wall, balustrade, lamp, floor, pool, tree, door, amphora, armillary, cases, ladder, bench):
         f()
     (OUT / 'mesh').mkdir(parents=True, exist_ok=True)
+    # Which way each piece is turned, in degrees; anything not listed stands once, as modelled
+    turns = {name: TURNS for name in ('Entablature', 'Columns', 'Piers', 'Cornice', 'Coffers', 'Balustrade', 'Lamp', 'Flames', 'Floor', 'CasesUpper')}
+    turns |= {f'Name{i}': [t] for i, t in enumerate(TURNS)}
+    turns |= {'CasesLower': TURNS[1:], 'Door': TURNS[:1], 'Armillary': [TURNS[8]], 'Bench': [TURNS[i] for i in BENCHES], 'Ladder': [TURNS[i] for i in (1, 4, 7)],
+              'Amphora': [TURNS[0] + VASE, TURNS[0] - VASE, TURNS[4] + VASE, TURNS[5] - VASE, TURNS[9] + VASE, TURNS[6] - VASE]}
+    LAYOUT['turns'] = {k: [round(math.degrees(t), 4) for t in v] for k, v in turns.items()}
     (OUT / 'layout.json').write_text(json.dumps(LAYOUT))
     print({k: len(v) for k, v in LAYOUT.items()})
+    for old in (OUT / 'mesh').glob('*.glb'):
+        old.unlink()
     for name, ob in Piece.made.items():
         for o in bpy.context.selected_objects:
             o.select_set(False)
         ob.select_set(True)
         bpy.context.view_layer.objects.active = ob
         bpy.ops.export_scene.gltf(filepath=str(OUT / 'mesh' / f'{name}.glb'), use_selection=True, export_materials='EXPORT', export_tangents=False, export_yup=True, export_animations=False)
-    bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'bay.blend'), compress=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'library.blend'), compress=True)
     print(f'{time.time() - START:.1f}s done')
 
 
