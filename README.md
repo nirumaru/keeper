@@ -42,7 +42,8 @@ sh game/Scripts/run.sh visitor,mnemon,level
 ```
 
 Then open `game/Keeper.uproject`. The mouse looks, W A S D walks, Shift goes faster, Space jumps, F takes
-wing and lands again, the wheel zooms, and Esc shows the pointer.
+wing and lands again, and the wheel zooms. In the air, Space rises and Left Ctrl sinks. Esc shows the pointer
+and the settings: mouse sensitivity, and flying speed along and up and down, which are remembered.
 Unreal's cache is set to `D:/UnrealCache` in `game/Config/DefaultEngine.ini`; change it to suit your disk.
 
 ## Web version

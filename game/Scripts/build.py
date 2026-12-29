@@ -401,16 +401,29 @@ def logic(bp, code, last, **variables):
     # The tool only logs its own failures, so look at what it made
     BlueprintTools.write_graph_dsl(graph, code)
     nodes = BlueprintTools.find_nodes(graph)
-    if last not in BlueprintTools.read_graph_dsl(graph):
+    if last.lower() not in BlueprintTools.read_graph_dsl(graph).lower():
         raise RuntimeError(f'{bp.get_name()} is incomplete: no {last}; see the log above')
     say(f'{bp.get_name()}: {len(nodes)} nodes')
     bel.compile_blueprint(bp)
     lib.save_loaded_asset(bp)
 
 
+# What the visitor can adjust on the Esc screen: the variable, and its label
+SETTINGS = {'Mouse': 'Mouse sensitivity', 'Glide': 'Flying forward, back and sideways', 'Lift': 'Flying up and down'}
+
+
 def visitor():
     """The person in the world: the mouse looks, W A S D walks, Shift runs, Space jumps, F takes wing, the wheel zooms, Esc shows the pointer."""
+    kept = blueprint('BP_Settings', unreal.SaveGame)
     bp = blueprint('BP_Walker', unreal.Character)
+    from editor_toolset.toolsets.blueprint import BlueprintTools
+    for b in (kept, bp):
+        # Slider positions from 0 to 1. At 0.6 a setting is at 100%, and each fifth doubles or halves it
+        for k in SETTINGS:
+            if k not in [str(v) for v in unreal.BlueprintEditorLibrary.list_member_variable_names(b, False)]:
+                BlueprintTools.add_variable(b, k, 'float')
+        unreal.BlueprintEditorLibrary.compile_blueprint(b)
+    lib.save_loaded_asset(kept)
     sub, get = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem), unreal.SubobjectDataBlueprintFunctionLibrary
     parts = sub.k2_gather_subobject_data_for_blueprint(bp)
     names = [str(get.get_variable_name(get.get_data(h))) for h in parts]
@@ -436,10 +449,16 @@ def visitor():
     held = lambda *keys: '(or ' * (len(keys) - 1) + ' '.join(f'(Game|Player|IsInputKeyDown :self pc :Key "{k}")' + (')' if i else '') for i, k in enumerate(keys))
     axis = lambda more, less: f'(- (select {held(*more)} 1.0 0.0) (select {held(*less)} 1.0 0.0))'
     hit = lambda k: f'(Game|Player|WasInputKeyJustPressed :self pc :Key "{k}")'
+    times = lambda k: f'(Math|Float|Power 2.0 (- (* 5.0 (Variables|Default|Get{k})) 3.0))'
+    remember = '\n      '.join(f'(Variables|Default|Set{k} (Class|BPSettings|Get{k} :self kept))' for k in SETTINGS)
     # The view fades in, which hides the moment when the leaves are still loading
     logic(bp, f'''(event EventBeginPlay
   (CameraFades|SetManualCameraFade :self (Game|GetPlayerCameraManager 0) :InFadeAmount 1.0 :Color (Utilities|Struct|MakeLinearColor 0.0 0.0 0.0 1.0))
-  (CameraFades|StartCameraFade :self (Game|GetPlayerCameraManager 0) :FromAlpha 1.0 :ToAlpha 0.0 :Duration 2.5 :Color (Utilities|Struct|MakeLinearColor 0.0 0.0 0.0 1.0)))
+  (CameraFades|StartCameraFade :self (Game|GetPlayerCameraManager 0) :FromAlpha 1.0 :ToAlpha 0.0 :Duration 2.5 :Color (Utilities|Struct|MakeLinearColor 0.0 0.0 0.0 1.0))
+  (bind kept (Utilities|Casting|CastToBP_Settings :Object (SaveGame|LoadGamefromSlot :SlotName "Settings" :UserIndex 0))
+    (:then
+      {remember})
+    (:CastFailed)))
 (event EventTick (DeltaSeconds)
   (bind pc (Game|GetPlayerController 0))
   (bind shown (Class|PlayerController|GetShowMouseCursor :self pc))
@@ -448,7 +467,7 @@ def visitor():
   (Class|CameraComponent|SetFieldOfView :self (Variables|Default|GetEye) :FieldOfView (Variables|Default|GetFov))
   (bind rot (Pawn|GetControlRotation :self pc))
   (bind (dx dy) (Game|Player|GetInputMouseDelta :self pc))
-  (bind look (select shown 0.0 2.5))
+  (bind look (select shown 0.0 (* 2.5 {times('Mouse')})))
   (bind yaw (+ (+ (.yaw rot) (* dx look)) (* (* {axis(['Right'], ['Left'])} 80.0) DeltaSeconds)))
   (bind pitch (Math|Float|Clamp(Float) (+ (Math|Rotator|NormalizeAxis (.pitch rot)) (* dy look)) -80.0 85.0))
   (Pawn|SetControlRotation :self pc :NewRotation (Math|Rotator|MakeRotator :Roll 0.0 :Pitch pitch :Yaw yaw))
@@ -470,34 +489,86 @@ def visitor():
         (Pawn|Components|CharacterMovement|SetMovementMode :self legs :NewMovementMode "MOVE_Falling"))))
   (bind flying (> (Variables|Default|GetWings) 0.5))
   (Class|CharacterMovementComponent|SetMaxWalkSpeed :self legs :MaxWalkSpeed (select wet 170.0 (select fast (select out 760.0 440.0) 210.0)))
-  (Class|CharacterMovementComponent|SetMaxFlySpeed :self legs :MaxFlySpeed (select out (select fast 22000.0 4500.0) 400.0))
-  (Class|CharacterMovementComponent|SetMaxAcceleration :self legs :MaxAcceleration (select flying 14000.0 1500.0))
   (bind heading (Math|Rotator|MakeRotator :Roll 0.0 :Pitch (select flying pitch 0.0) :Yaw yaw))
-  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|GetForwardVector heading) :ScaleValue ahead)
-  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|GetRightVector heading) :ScaleValue aside)
-  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|MakeVector 0.0 0.0 1.0) :ScaleValue (select flying (- (select (Game|Player|IsInputKeyDown :self pc :Key "SpaceBar") 1.0 0.0) (select (Game|Player|IsInputKeyDown :self pc :Key "LeftControl") 1.0 0.0)) 0.0))
+  (bind way (+ (* (Math|Vector|GetForwardVector heading) ahead) (* (Math|Vector|GetRightVector heading) aside)))
+  (bind rise (- (select (Game|Player|IsInputKeyDown :self pc :Key "SpaceBar") 1.0 0.0) (select (Game|Player|IsInputKeyDown :self pc :Key "LeftControl") 1.0 0.0)))
+  (bind cruise (select out (select fast 22000.0 4500.0) 400.0))
+  (bind push (+ (* (Math|Vector|Normalize way) (* cruise {times('Glide')})) (Math|Vector|MakeVector 0.0 0.0 (* rise (* cruise {times('Lift')})))))
+  (bind pace (Math|Vector|VectorLength push))
+  (Class|CharacterMovementComponent|SetMaxFlySpeed :self legs :MaxFlySpeed (Math|Float|Max(Float) pace 50.0))
+  (Class|CharacterMovementComponent|SetMaxAcceleration :self legs :MaxAcceleration (select flying (+ 9000.0 (* 1.5 pace)) 1500.0))
+  (Class|CharacterMovementComponent|SetBrakingDecelerationFlying :self legs :BrakingDecelerationFlying (+ 9000.0 (* 2.0 (Math|Vector|VectorLength (Transformation|GetVelocity :self self)))))
+  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|Normalize (select flying push way)) :ScaleValue 1.0)
   (if (and {hit('SpaceBar')} (not flying))
     (Character|Jump))
   (if shown
-    (if (or {hit('Escape')} {hit('LeftMouseButton')})
+    (if (or {hit('Escape')} (and {hit('LeftMouseButton')} (< (Variables|Default|GetOnPanel) 0.5)))
       (Class|PlayerController|SetShowMouseCursor :self pc :bShowMouseCursor false)
       (Input|SetInputModeGameOnly :PlayerController pc))
     (elif {hit('Escape')}
       (Class|PlayerController|SetShowMouseCursor :self pc :bShowMouseCursor true)
       (Input|SetInputModeGameAndUI :PlayerController pc :bHideCursorDuringCapture false))))
-''', 'SetInputModeGameAndUI', Fov=78.0, FovGoal=78.0, Wings=0.0, WingsAt=0.0)
+''', 'SetInputModeGameAndUI', Fov=78.0, FovGoal=78.0, Wings=0.0, WingsAt=0.0, OnPanel=0.0, **{k: 0.6 for k in SETTINGS})
 
-    # One line of help, which fades after a few seconds and changes while the pointer is out
+    # One line of help, which fades after a few seconds. While the pointer is out, a panel of sliders
     hud = blueprint('BP_Hint', unreal.HUD)
-    logic(hud, '''(event EventReceiveDrawHUD (SizeX SizeY)
-  (bind shown (Class|PlayerController|GetShowMouseCursor :self (Game|GetPlayerController 0)))
-  (bind text (Utilities|String|SelectString :A "Esc or click to go back in   |   Alt + F4 to leave" :B "Move the mouse to look   |   W A S D to walk   |   Shift to go faster   |   Space to jump   |   F to fly   |   Wheel to zoom   |   Esc for your pointer" :bPickA shown))
-  (bind size (/ SizeY 720.0))
-  (bind (w h) (HUD|GetTextSize :Text text :Font "/Engine/EngineFonts/Roboto.Roboto" :Scale size))
+    font = '"/Engine/EngineFonts/Roboto.Roboto"'
+    hud_v = lambda k: f'(Variables|Default|Get{k})'
+
+    def words(text, x, y, scale, light, colour='1.0 0.93 0.80'):
+        return f"""(HUD|DrawText :Text {text} :TextColor (Math|Color|MakeColor 0.0 0.0 0.0 (* {light} 0.7)) :ScreenX (+ {x} 1.5) :ScreenY (+ {y} 1.5) :Font {font} :Scale {scale})
+      (HUD|DrawText :Text {text} :TextColor (Math|Color|MakeColor {colour} {light}) :ScreenX {x} :ScreenY {y} :Font {font} :Scale {scale})
+      """
+    block = lambda colour, x, y, w, h: f'(HUD|DrawRect :RectColor (Math|Color|MakeColor {colour}) :ScreenX {x} :ScreenY {y} :ScreenW {w} :ScreenH {h})\n      '
+    panel = block('0.012 0.010 0.008 0.80', 'px', 'py', '(* u 480.0)', '(* u 292.0)') + block('0.75 0.52 0.20 0.9', 'px', 'py', '(* u 480.0)', '(* u 2.0)')
+    panel += words('"Settings"', '(+ px (* u 32.0))', '(+ py (* u 20.0))', '(* u 1.35)', '1.0')
+    drag, store = '', ''
+    for i, (k, label) in enumerate(SETTINGS.items()):
+        top = 66.0 + 60.0 * i
+        now = f'(Class|BPWalker|Get{k} :self who)'
+        drag += f"""(if (and pressed (and onx (and (>= my (+ py (* u {top - 4}))) (< my (+ py (* u {top + 52}))))))
+        (Variables|Default|SetGrab {i + 1}.0))
+      (if (and down (== (Math|Float|Round {hud_v('Grab')}) {i + 1}))
+        (Class|BPWalker|Set{k} :self who :{k} (/ (Math|Float|Round (* 50.0 (Math|Float|Clamp(Float) (/ (- mx bx) bw) 0.0 1.0))) 50.0)))
+      """
+        panel += f'(bind t{i} {now})\n      ' + words(f'"{label}"', 'bx', f'(+ py (* u {top}))', 'u', '0.95')
+        panel += words(f'(Utilities|String|Append (Utilities|String|ToString(Integer) (Math|Float|Round (* 100.0 (Math|Float|Power 2.0 (- (* 5.0 t{i}) 3.0))))) "%")', '(+ bx (- bw (* u 42.0)))', f'(+ py (* u {top}))', 'u', '0.95')
+        bar = f'(+ py (* u {top + 32}))'
+        panel += block('0.25 0.21 0.16 1.0', 'bx', bar, 'bw', '(* u 4.0)') + block('0.75 0.52 0.20 1.0', 'bx', bar, f'(* bw t{i})', '(* u 4.0)')
+        # A small mark at 100%, and the handle
+        panel += block('0.60 0.55 0.46 1.0', '(+ bx (* bw 0.6))', f'(+ py (* u {top + 27}))', '(* u 1.5)', '(* u 14.0)')
+        panel += block('1.0 0.90 0.70 1.0', f'(+ bx (- (* bw t{i}) (* u 5.0)))', f'(+ py (* u {top + 24}))', '(* u 10.0)', '(* u 20.0)')
+    panel += words('"In the air:  Space up   |   Left Ctrl down   |   Shift faster   |   F to land"', 'bx', '(+ py (* u 256.0))', '(* u 0.86)', '0.75')
+    store = '\n            '.join(f'(Class|BPSettings|Set{k} :self kept :{k} (Class|BPWalker|Get{k} :self who))' for k in SETTINGS)
+    logic(hud, f"""(event EventReceiveDrawHUD (SizeX SizeY)
+  (bind pc (Game|GetPlayerController 0))
+  (bind shown (Class|PlayerController|GetShowMouseCursor :self pc))
+  (bind text (Utilities|String|SelectString :A "Esc or click outside to go back in   |   Alt + F4 to leave" :B "Move the mouse to look   |   W A S D to walk   |   Shift to go faster   |   Space to jump   |   F to fly   |   Wheel to zoom   |   Esc for settings" :bPickA shown))
+  (bind u (/ SizeY 720.0))
+  (bind (w h) (HUD|GetTextSize :Text text :Font {font} :Scale u))
   (bind light (select shown 0.9 (Math|Float|Clamp(Float) (/ (- 12.0 (Utilities|Time|GetGameTimeinSeconds)) 2.0) 0.0 0.9)))
-  (HUD|DrawText :Text text :TextColor (Math|Color|MakeColor 0.0 0.0 0.0 (* light 0.7)) :ScreenX (+ (/ (- SizeX w) 2.0) 1.5) :ScreenY (+ (* SizeY 0.93) 1.5) :Font "/Engine/EngineFonts/Roboto.Roboto" :Scale size)
-  (HUD|DrawText :Text text :TextColor (Math|Color|MakeColor 1.0 0.93 0.80 light) :ScreenX (/ (- SizeX w) 2.0) :ScreenY (* SizeY 0.93) :Font "/Engine/EngineFonts/Roboto.Roboto" :Scale size))
-''', 'DrawText')
+  {words('text', '(/ (- SizeX w) 2.0)', '(* SizeY 0.93)', 'u', 'light')}
+  (bind px (/ (- SizeX (* u 480.0)) 2.0))
+  (bind py (/ (- SizeY (* u 292.0)) 2.0))
+  (bind bx (+ px (* u 32.0)))
+  (bind bw (* u 416.0))
+  (bind who (Utilities|Casting|CastToBP_Walker :Object (Game|GetPlayerPawn 0))
+    (:then
+      (if shown
+      (bind (mx my) (Game|Player|GetMousePosition :self pc))
+      (bind onx (and (>= mx px) (< mx (+ px (* u 480.0)))))
+      (bind pressed (Game|Player|WasInputKeyJustPressed :self pc :Key "LeftMouseButton"))
+      (bind down (Game|Player|IsInputKeyDown :self pc :Key "LeftMouseButton"))
+      (Class|BPWalker|SetOnPanel :self who :OnPanel (select (or (> {hud_v('Grab')} 0.5) (and onx (and (>= my py) (< my (+ py (* u 292.0)))))) 1.0 0.0))
+      {drag}{panel}(if (and (not down) (> {hud_v('Grab')} 0.5))
+        (Variables|Default|SetGrab 0.0)
+        (bind kept (Utilities|Casting|CastToBP_Settings :Object (SaveGame|CreateSaveGameObject :SaveGameClass "/Game/Visitor/BP_Settings.BP_Settings_C"))
+          (:then
+            {store}
+            (SaveGame|SaveGametoSlot :SaveGameObject kept :SlotName "Settings" :UserIndex 0))
+          (:CastFailed)))))
+    (:CastFailed)))
+""", 'SaveGametoSlot', Grab=0.0)
 
     # An oil lamp's light, which never burns quite evenly
     flame = blueprint('BP_Flame', unreal.PointLight)
