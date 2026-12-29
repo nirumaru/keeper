@@ -28,6 +28,8 @@ GALLERY = 7.3
 DOME_Z, DOME_R, OCULUS_R = 12.1, 11.3, 2.2
 POOL_R = 2.38
 CASE_W = 2 * CASE_R * math.tan(BAY / 6)
+# The way out: half its width, and its height
+WAY_W, WAY_H = 1.14, 4.74
 # The door belongs to Mnemosyne, Memory herself. Her nine daughters follow in Hesiod's order,
 # from left to right as you stand in the room.
 NAMES = ['ΜΝΗΜΟΣΥΝΗ', 'ΚΛΕΙΩ', 'ΕΥΤΕΡΠΗ', 'ΘΑΛΕΙΑ', 'ΜΕΛΠΟΜΕΝΗ', 'ΤΕΡΨΙΧΟΡΗ', 'ΕΡΑΤΩ', 'ΠΟΛΥΜΝΙΑ', 'ΟΥΡΑΝΙΑ', 'ΚΑΛΛΙΟΠΗ']
@@ -405,6 +407,13 @@ def upper_cornice():
     p.build()
 
 
+def around(p, r, z, inward=False):
+    """The foot of a round wall, open where the door is."""
+    gap = math.asin(WAY_W / r)
+    line = [(r, z), (r, WAY_H)]
+    p.revolve(line[::-1] if inward else line, TURNS[0] + gap, TURNS[0] + TAU - gap, 200)
+
+
 def dome():
     """Three columns of coffers, each a night sky with one gold star."""
     p = Piece('Coffers', 'limestone', 'lapis', 'gold')
@@ -465,13 +474,15 @@ def dome():
     # The outer shell, so no daylight leaks through
     s = Piece('Shell', 'plain')
     ro = DOME_R + 0.75
-    s.revolve([(ro + 0.4, -0.4), (ro + 0.4, DOME_Z), *[(math.cos(f) * ro, DOME_Z + math.sin(f) * ro) for f in np.linspace(0.02, math.acos((OCULUS_R + 0.1) / ro), 40)], (OCULUS_R + 0.02, zo + 0.95), (OCULUS_R + 0.02, zo)], seg=128)
+    around(s, ro + 0.4, -0.4)
+    s.revolve([(ro + 0.4, WAY_H), (ro + 0.4, DOME_Z), *[(math.cos(f) * ro, DOME_Z + math.sin(f) * ro) for f in np.linspace(0.02, math.acos((OCULUS_R + 0.1) / ro), 40)], (OCULUS_R + 0.02, zo + 0.95), (OCULUS_R + 0.02, zo)], seg=128)
     s.build()
 
 
 def wall():
     p = Piece('Wall', 'plain')
-    p.revolve([(WALL_R - 0.02, DOME_Z), (WALL_R - 0.02, 0)], seg=200)
+    p.revolve([(WALL_R - 0.02, DOME_Z), (WALL_R - 0.02, WAY_H)], seg=200)
+    around(p, WALL_R - 0.02, 0, inward=True)
     p.build()
 
 
@@ -771,33 +782,44 @@ def door():
         p.box(w, d, h, 0, 0.10 - d / 2, z, 0.010, 'marble', m, seg=3)
     for i in range(30):
         p.box(0.045, 0.05, 0.045, -1.22 + 2.44 * i / 29, -0.17, 5.108, 0.003, 'marble', m)
-    for s in (-1, 1):
-        x0 = s * 0.462
-        p.box(0.916, 0.07, 4.56, x0, 0.125, 2.315, 0.006, 'bronze', m)
-        for row in range(4):
-            z = 0.66 + row * 1.105
-            for w, d, h, y in ((0.70, 0.030, 0.94, 0.085), (0.60, 0.050, 0.84, 0.083)):
-                for e in (-1, 1):
-                    p.box(0.035, d, h, x0 + e * (w / 2), y, z, 0.010, 'bronze', m, seg=3)
-                    p.box(w + 0.035, d, 0.035, x0, y, z + e * (h / 2), 0.010, 'bronze', m, seg=3)
-            p.box(0.46, 0.035, 0.70, x0, 0.086, z, 0.014, 'bronze', m, seg=4)
-            if row != 1:
-                # A rosette
-                for q in range(12):
-                    t = TAU * q / 12
-                    p.ball((x0 + math.cos(t) * 0.085, 0.066, z + math.sin(t) * 0.085), (0.026, 0.012, 0.026), 'bronze', m, 12, 8)
-                p.ball((x0, 0.066, z), (0.042, 0.026, 0.042), 'bronze', m, 20, 12)
-                p.tube([(x0 + math.cos(t) * 0.135, 0.068, z + math.sin(t) * 0.135) for t in np.linspace(0, TAU, 49)], 0.008, 8, 'bronze', m, close=False)
-            for e in (-1, 1):
-                for dz in (-0.5525, 0.0):
-                    p.ball((x0 + e * 0.415, 0.088, z + dz), (0.024, 0.020, 0.024), 'bronze', m, 16, 10)
-        # Ring pulls
-        z = 0.66 + 1.105
-        p.revolve([(0.0, 0), (0.095, 0), (0.092, 0.010), (0.070, 0.016), (0.062, 0.028), (0.040, 0.040), (0.0, 0.046)][::1], seg=40, mat='bronze', matrix=m @ Matrix.Translation((x0, 0.072, z + 0.10)) @ Matrix.Rotation(math.pi / 2, 4, 'X'))
-        p.tube([(x0 + math.cos(t) * 0.115, 0.012 + 0.012 * math.sin(t), z + math.sin(t) * 0.115 - 0.005) for t in np.linspace(0, TAU, 49)], 0.0125, 12, 'bronze', m, close=False)
-        p.tube([(x0 - 0.02, 0.012, z + 0.108), (x0, 0.010, z + 0.112), (x0 + 0.02, 0.012, z + 0.108)], 0.018, 12, 'bronze', m)
-    p.box(0.045, 0.05, 4.56, 0, 0.085, 2.315, 0.012, 'bronze', m, seg=3)
     p.build()
+    # The two leaves are their own pieces, each hung on its hinge, and carved on both faces
+    for s, name in ((-1, 'LeafLeft'), (1, 'LeafRight')):
+        p = Piece(name, 'bronze')
+        x0 = -s * 0.458
+        p.box(0.916, 0.07, 4.56, x0, 0, 2.315, 0.006, 'bronze')
+        for m in (Matrix.Identity(4), Matrix.Translation((2 * x0, 0, 0)) @ Matrix.Rotation(math.pi, 4, 'Z')):
+            leaf(p, m, x0)
+        if s < 0:
+            for y in (-0.045, 0.045):
+                p.box(0.045, 0.03, 4.56, 0.92, y, 2.315, 0.010, 'bronze', seg=3)
+        p.build()
+
+
+def leaf(p, m, x0):
+    """One carved face of a door leaf, with its panels, rosettes and ring."""
+    for row in range(4):
+        z = 0.66 + row * 1.105
+        for w, d, h, y in ((0.70, 0.030, 0.94, -0.040), (0.60, 0.050, 0.84, -0.042)):
+            for e in (-1, 1):
+                p.box(0.035, d, h, x0 + e * (w / 2), y, z, 0.010, 'bronze', m, seg=3)
+                p.box(w + 0.035, d, 0.035, x0, y, z + e * (h / 2), 0.010, 'bronze', m, seg=3)
+        p.box(0.46, 0.035, 0.70, x0, -0.039, z, 0.014, 'bronze', m, seg=4)
+        if row != 1:
+            # A rosette
+            for q in range(12):
+                t = TAU * q / 12
+                p.ball((x0 + math.cos(t) * 0.085, -0.059, z + math.sin(t) * 0.085), (0.026, 0.012, 0.026), 'bronze', m, 12, 8)
+            p.ball((x0, -0.059, z), (0.042, 0.026, 0.042), 'bronze', m, 20, 12)
+            p.tube([(x0 + math.cos(t) * 0.135, -0.057, z + math.sin(t) * 0.135) for t in np.linspace(0, TAU, 49)], 0.008, 8, 'bronze', m, close=False)
+        for e in (-1, 1):
+            for dz in (-0.5525, 0.0):
+                p.ball((x0 + e * 0.415, -0.037, z + dz), (0.024, 0.020, 0.024), 'bronze', m, 16, 10)
+    # Ring pulls
+    z = 0.66 + 1.105
+    p.revolve([(0.0, 0), (0.095, 0), (0.092, 0.010), (0.070, 0.016), (0.062, 0.028), (0.040, 0.040), (0.0, 0.046)][::1], seg=40, mat='bronze', matrix=m @ Matrix.Translation((x0, -0.053, z + 0.10)) @ Matrix.Rotation(math.pi / 2, 4, 'X'))
+    p.tube([(x0 + math.cos(t) * 0.115, -0.113 + 0.012 * math.sin(t), z + math.sin(t) * 0.115 - 0.005) for t in np.linspace(0, TAU, 49)], 0.0125, 12, 'bronze', m, close=False)
+    p.tube([(x0 - 0.02, -0.113, z + 0.108), (x0, -0.115, z + 0.112), (x0 + 0.02, -0.113, z + 0.108)], 0.018, 12, 'bronze', m)
 
 
 VASE = HALF - 0.092

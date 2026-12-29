@@ -485,7 +485,105 @@ def wax():
     save('wax', c, -cut * 1.6 + ridge * 1.1 + scrape * 0.12 + cloud * 0.10, 0.36 + scrape * 0.04 + cut * 0.3, 0.26, 0.5)
 
 
-ALL = [marble, limestone, walnut, bronze, leather, paper, papyrus, verde, porphyry, giallo, spines, bark, vase, weave, key, feather, wax]
+def turf():
+    """Open ground seen from above: short dry grass, clover and bare earth between."""
+    n = 2048
+    clump, fine = spectrum(301, 2.2, 6, n=n), spectrum(302, 0.9, 60, 700, n=n)
+    a, b = spectrum(303, 1.0, 30, 600, ax=0.25, ay=2.0, n=n), spectrum(304, 1.0, 30, 600, ax=2.0, ay=0.25, n=n)
+    blade = np.maximum(a, b) * 0.5 + fine * 0.5
+    bare = smooth(0.7, 1.7, clump + blade * 0.35)
+    c = mix(rgb(74, 86, 38), rgb(118, 122, 62), smooth(-1.2, 1.8, blade + spectrum(305, 2.4, 3, n=n) * 0.5))
+    c = mix(c, rgb(164, 146, 98), smooth(0.7, 1.9, blade - clump * 0.3) * 0.55)
+    c = mix(c, rgb(122, 98, 70), bare * 0.8)
+    save('turf', c * (0.86 + 0.14 * smooth(-1.5, 0.8, blade))[..., None], blade * (1 - bare * 0.6) + clump * 0.4, 0.86 + 0.04 * fine, 2.2, 6.0)
+
+
+def earth():
+    """A trodden path: pale dust, small stones pressed in."""
+    n = 2048
+    cloud, fine = spectrum(311, 2.6, 2, n=n), spectrum(312, 1.2, 40, n=n)
+    d, edge, who = cells(313, 5200, n)
+    size = who * 0.30 + 0.04
+    stone = smooth(size, size * 0.55, d) * (who > 0.45)
+    c = mix(rgb(176, 152, 118), rgb(146, 122, 92), smooth(-1.4, 1.6, cloud + fine * 0.4))
+    c = mix(c, mix(rgb(190, 180, 164), rgb(140, 130, 118), who), stone * 0.9)
+    save('earth', c * (1 + fine * 0.04)[..., None], stone * 1.4 + cloud * 0.5 + fine * 0.22, 0.90 - stone * 0.12 + fine * 0.02, 1.8, 5.0)
+
+
+def cliff():
+    """Weathered limestone in beds, cracked and streaked by rain."""
+    n = 2048
+    warpx, warpy = spectrum(321, 3.4, 2, n=n), spectrum(322, 3.4, 2, n=n)
+    bed = warp(spectrum(323, 2.2, 3, ax=0.35, ay=1.6, n=n), warpx * 40, warpy * 50)
+    crack = np.clip(1 - np.abs(warp(spectrum(324, 3.0, 4, ax=1.4, ay=0.6, n=n), warpx * 60, warpy * 30)) * 9, 0, 1) ** 1.5
+    _, edge, who = cells(325, 90, n)
+    edge, who = warp(edge.astype(np.float32), warpx * 34, warpy * 34), warp(who, warpx * 34, warpy * 34)
+    joint = smooth(0.10, 0.0, edge)
+    fine, streak = spectrum(326, 1.5, 16, n=n), spectrum(327, 1.8, 5, ax=2.6, ay=0.15, n=n)
+    dark = np.clip(np.maximum(crack, joint), 0, 1)
+    c = mix(rgb(200, 191, 175), rgb(152, 144, 132), smooth(-1.4, 1.6, bed + (who - 0.5) * 1.4))
+    c = mix(c, rgb(172, 138, 100), smooth(0.5, 2.2, bed + fine * 0.3) * 0.45)
+    c = mix(c, rgb(92, 90, 86), smooth(0.4, 2.0, streak + fine * 0.3) * 0.5)
+    c = mix(c, rgb(104, 96, 86), dark * 0.45) * (1 + fine * 0.05)[..., None]
+    save('cliff', c, bed * 0.7 + who * 1.6 + fine * 0.35 - dark * 1.1, 0.84 + fine * 0.03, 6.0, 38.0)
+
+
+def pebble():
+    """A shore of rounded stones over sand."""
+    n = 2048
+    d, edge, who = cells(331, 2600, n)
+    d2, _, who2 = cells(332, 14000, n)
+    r = 0.30 + 0.25 * who
+    big = np.sqrt(np.clip(1 - (d / r) ** 2, 0, 1)) * (who > 0.3)
+    small = np.sqrt(np.clip(1 - (d2 / (0.25 + 0.25 * who2)) ** 2, 0, 1)) * (big <= 0)
+    fine = spectrum(333, 1.0, 100, n=n)
+    tone = lambda w: mix(mix(rgb(206, 198, 184), rgb(128, 124, 120), smooth(0.2, 0.9, w)), rgb(170, 128, 100), (np.mod(w * 13.7, 1) > 0.8) * 0.7)
+    c = mix(mix(rgb(196, 178, 146), tone(who2), smooth(0, 0.25, small)), tone(who), smooth(0, 0.2, big))
+    save('pebble', c * (1 + fine * 0.03)[..., None], big * 2.2 + small * 0.9 + fine * 0.05, 0.62 + fine * 0.03, 1.6, 9.0)
+
+
+def ashlar():
+    """A wall of squared stone, 4 metres of it: courses of long and short blocks with fine joints."""
+    n = 2048
+    y, x = np.mgrid[0:n, 0:n].astype(np.float32)
+    rng = np.random.default_rng(341)
+    h = np.zeros((n, n), np.float32)
+    tone, joint = h.copy(), np.full((n, n), 99, np.float32)
+    top = 0
+    for i, tall in enumerate((250, 210, 290, 220, 270, 240, 300, 268)):
+        cuts = np.sort(rng.permutation(np.arange(0, n, 128))[:6] + rng.integers(-30, 30, 6)) % n
+        cuts = np.sort(cuts)
+        row = slice(top, top + tall)
+        near = np.min([np.abs((x[row] - c + n / 2) % n - n / 2) for c in cuts], 0)
+        up = np.minimum(y[row] - top, top + tall - y[row])
+        joint[row] = np.minimum(near, up)
+        tone[row] = rng.random(7)[np.searchsorted(cuts, x[row], side='right') % 6]
+        top += tall
+    fine, bed, cloud = spectrum(342, 1.4, 30, n=n), spectrum(343, 2.0, 6, ax=0.5, ay=1.6, n=n), spectrum(344, 2.8, 2, n=n)
+    gap = smooth(7, 2, joint + fine * 0.9)
+    round_ = smooth(0, 26, joint)
+    c = mix(rgb(222, 210, 188), rgb(188, 172, 146), np.clip(tone * 0.8 + bed * 0.14, 0, 1))
+    c = mix(c, rgb(150, 138, 118), smooth(0.4, 2.2, cloud + fine * 0.2) * 0.4)
+    c = mix(c, rgb(96, 84, 68), gap * 0.75) * (1 + fine * 0.035)[..., None]
+    save('ashlar', c, round_ * 1.0 + tone * 0.3 + bed * 0.10 + fine * 0.07 - gap * 1.2, 0.80 + fine * 0.03, 4.0, 8.0)
+
+
+def paving():
+    """Flagstones of every shape, worn smooth, with grit in the joints."""
+    n = 2048
+    wx, wy = spectrum(351, 3.0, 3, n=n) * 9, spectrum(352, 3.0, 3, n=n) * 9
+    _, edge, who = cells(353, 49, n)
+    edge, who = warp(edge.astype(np.float32), wx, wy), warp(who, wx * 0, wy * 0)
+    fine, cloud, bed = spectrum(354, 1.3, 40, n=n), spectrum(355, 2.6, 3, n=n), spectrum(356, 2.2, 5, n=n)
+    gap = smooth(0.045, 0.018, edge + fine * 0.004)
+    c = mix(rgb(208, 198, 180), rgb(158, 148, 134), np.clip(who * 0.9 + bed * 0.10, 0, 1))
+    c = mix(c, rgb(178, 150, 122), (np.mod(who * 7.3, 1) > 0.7) * 0.45)
+    c = mix(c, rgb(132, 122, 106), smooth(0.5, 2.4, cloud) * 0.35)
+    c = mix(c, rgb(112, 98, 78), gap * 0.85) * (1 + fine * 0.03)[..., None]
+    save('paving', c, smooth(0.0, 0.09, edge) * 1.2 + who * 0.3 + bed * 0.10 + fine * 0.05, 0.66 + gap * 0.25 + fine * 0.03, 4.4, 7.0)
+
+
+ALL = [ashlar, paving, turf, earth, cliff, pebble, marble, limestone, walnut, bronze, leather, paper, papyrus, verde, porphyry, giallo, spines, bark, vase, weave, key, feather, wax]
 
 if __name__ == '__main__':
     OUT.mkdir(parents=True, exist_ok=True)

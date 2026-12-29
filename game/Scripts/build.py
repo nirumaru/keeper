@@ -12,7 +12,7 @@ import unreal
 
 ROOT = Path(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())).parent
 ART = ROOT / 'art' / 'out'
-STEPS = os.environ.get('KEEPER_STEPS', 'textures,meshes,materials,visitor,mnemon,level').split(',')
+STEPS = os.environ.get('KEEPER_STEPS', 'textures,meshes,land,materials,scenery,dressing,visitor,mnemon,level').split(',')
 START = time.time()
 
 tools = unreal.AssetToolsHelpers.get_asset_tools()
@@ -51,7 +51,7 @@ def textures():
         kind = f.stem[-1]
         t.set_editor_property('srgb', kind == 'C')
         t.set_editor_property('compression_settings', {
-            'C': unreal.TextureCompressionSettings.TC_BC7, 'N': unreal.TextureCompressionSettings.TC_NORMALMAP}.get(kind, unreal.TextureCompressionSettings.TC_MASKS))
+            'H': unreal.TextureCompressionSettings.TC_HALF_FLOAT, 'C': unreal.TextureCompressionSettings.TC_BC7, 'N': unreal.TextureCompressionSettings.TC_NORMALMAP}.get(kind, unreal.TextureCompressionSettings.TC_MASKS))
         t.set_editor_property('lod_group', unreal.TextureGroup.TEXTUREGROUP_WORLD_NORMAL_MAP if kind == 'N' else unreal.TextureGroup.TEXTUREGROUP_WORLD)
         lib.save_loaded_asset(t)
     sharpen()
@@ -66,7 +66,8 @@ def sharpen():
         lib.save_loaded_asset(t)
 
 
-def meshes():
+def importer(tangents=True):
+    """How models come in: one mesh each, with Nanite, and materials left to dress()."""
     pipe = unreal.InterchangeGenericAssetsPipeline()
     pipe.set_editor_property('use_source_name_for_asset', True)
     pipe.material_pipeline.set_editor_property('import_materials', False)
@@ -79,10 +80,15 @@ def meshes():
     for k in ('use_full_precision_u_vs', 'use_high_precision_tangent_basis', 'keep_sections_separate'):
         shared.set_editor_property(k, k != 'keep_sections_separate')
     shared.set_editor_property('recompute_normals', False)
+    shared.set_editor_property('recompute_tangents', tangents)
     override = unreal.InterchangePipelineStackOverride()
     override.add_pipeline(pipe)
+    return override
+
+
+def meshes():
     files = [f for f in sorted((ART / 'mesh').glob('*.glb')) if wanted(f)]
-    tasks(files, '/Game/Meshes', override)
+    tasks(files, '/Game/Meshes', importer())
     say(f'{len(files)} models')
 
 
@@ -95,8 +101,12 @@ class Graph:
         path = f'/Game/Materials/{name}'
         if lib.does_asset_exist(path):
             self.m = lib.load_asset(path)
-            mel.delete_all_material_expressions(self.m)
-            if mel.get_num_material_expressions(self.m):
+            for _ in range(6):
+                mel.delete_all_material_expressions(self.m)
+            left = mel.get_num_material_expressions(self.m)
+            if left:
+                say(f'{name}: {left} nodes would not go')
+            if left and name in ('M_Water', 'M_Sea'):
                 # Water's own output node cannot be removed, so start again
                 lib.delete_asset(path)
         if not lib.does_asset_exist(path):
@@ -122,6 +132,7 @@ class Graph:
 
     def tex(self, name, texture, uv, kind='C'):
         types = {'C': unreal.MaterialSamplerType.SAMPLERTYPE_COLOR, 'N': unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL}
+        types['H'] = unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR
         n = self.node('TextureSampleParameter2D', {'UVs': uv}, parameter_name=name, texture=lib.load_asset(f'/Game/Textures/{texture}'),
                       sampler_type=types.get(kind, unreal.MaterialSamplerType.SAMPLERTYPE_MASKS))
         n.set_editor_property('sampler_source', unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
@@ -158,8 +169,7 @@ class Graph:
         self.m.set_editor_property('use_material_attributes', True)
 
     def done(self, **props):
-        for k, v in props.items():
-            self.m.set_editor_property(k, v)
+        self.m.set_editor_properties(props)
         mel.recompile_material(self.m)
         lib.save_loaded_asset(self.m)
         return self.m
@@ -204,6 +214,14 @@ SURFACES = {
     'pale': ('bronze', 0.30, (1.32, 1.24, 1.08), 1, 0.9, 0, 0.6),
     'horn': ('leather', 0.6, (0.045, 0.034, 0.028), 0, 0.38, 0, 0.15),
     'wax': ('wax', 1.0, (1, 1, 1), 0, 1, 0, 1.0),
+    'white': ('marble', 5.0, (1.0, 1.03, 1.08), 0, 1, 0.4, 0.5),
+    'roof': ('limestone', 0.9, (0.62, 0.25, 0.13), 0, 1, 0.1, 0.8),
+    'flag': ('limestone', 1.7, (0.78, 0.76, 0.74), 0, 1, 0.05, 1.2),
+    'wood': ('walnut', 0.9, (1.5, 1.4, 1.3), 0, 1, 0.15, 1.0),
+    'blue': ('walnut', 0.9, (0.30, 0.75, 2.4), 0, 1, 0.1, 0.8),
+    'ashlar': ('ashlar', 4.0, (1, 1, 1), 0, 1, 0, 1.0),
+    'pave': ('paving', 4.4, (1, 1, 1), 0, 1, 0, 1.0),
+    'rock': ('cliff', 2.6, (1, 1, 1), 0, 1, 0, 1.0),
     'linen': ('papyrus', 0.10, (1.2, 1.25, 1.35), 0, 1, 0, 1.0),
 }
 
@@ -221,9 +239,9 @@ def materials():
     rough = g.code('return clamp(M.g * X + A + (F.g - 0.5) * 0.12, 0.05, 1.0);', 1, M=(r, 'RGB'), X=g.scalar('RoughTimes', 1), A=g.scalar('RoughPlus', 0), F=(far, 'RGB'))
     normal = g.code('return normalize(float3(N.xy * S, N.z));', 3, N=(n, 'RGB'), S=g.scalar('Relief', 1))
     g.out(BASE_COLOR=base, ROUGHNESS=rough, NORMAL=normal, METALLIC=g.scalar('Metal', 0), AMBIENT_OCCLUSION=(r, 'R'))
-    surface = g.done(used_with_nanite=True, used_with_instanced_static_meshes=True)
+    surface = g.done(used_with_nanite=True, used_with_instanced_static_meshes=True, used_with_voxels=True)
     for name, (t, metres, tint, metal, rx, ra, relief) in SURFACES.items():
-        instance(f'MI_{name}', surface, dict(Metres=metres, Metal=metal, RoughTimes=rx, RoughPlus=ra, Relief=relief, Plain=dict(plain=0.6, limestone=0.25, bronze=0.55, gold=0.92, gilt=0.92, cast=0.5, plume=0.5, pale=0.9).get(name, 0)), dict(Tint=tint),
+        instance(f'MI_{name}', surface, dict(Metres=metres, Metal=metal, RoughTimes=rx, RoughPlus=ra, Relief=relief, Plain=dict(roof=0.3, plain=0.6, limestone=0.25, bronze=0.55, gold=0.92, gilt=0.92, cast=0.5, plume=0.5, pale=0.9).get(name, 0)), dict(Tint=tint),
                  dict(Colour=f'{t}_C', Normal=f'{t}_N', Mask=f'{t}_R', MaskFar=f'{t}_R'))
 
     # Leather: each book brings its own dye, spine design and random number
@@ -287,7 +305,7 @@ return S > 0 ? top : under;''', 3, U=g.node('TextureCoordinate'), S=g.node('TwoS
     g.bundle(BaseColor=base, Normal=g.code('return normalize(float3(N.xy * S, N.z));', 3, N=(n, 'RGB'), S=g.scalar('Relief', 1)), Roughness=(r, 'G'), Metallic=gold,
              SubsurfaceColor=g.vector('Fuzz', (0.5, 0.5, 0.5)), ClearCoat=g.code('return 0.75 * (1.0 - G);', 1, G=gold))
     cloth = g.done(shading_model=unreal.MaterialShadingModel.MSM_CLOTH, two_sided=True, used_with_nanite=True)
-    for name, t, metres, tint, fuzz, gilt in (('linencloth', 'weave', 0.10, (0.86, 0.77, 0.62), (0.42, 0.37, 0.28), 0), ('wool', 'weave', 0.12, (0.036, 0.080, 0.235), (0.05, 0.09, 0.22), 0), ('trim', 'key', 1.0, (1, 1, 1), (0.2, 0.16, 0.08), 1)):
+    for name, t, metres, tint, fuzz, gilt in (('linencloth', 'weave', 0.10, (0.86, 0.77, 0.62), (0.42, 0.37, 0.28), 0), ('wool', 'weave', 0.12, (0.036, 0.080, 0.235), (0.05, 0.09, 0.22), 0), ('trim', 'key', 1.0, (1, 1, 1), (0.2, 0.16, 0.08), 1), ('sail', 'weave', 0.3, (0.90, 0.84, 0.72), (0.3, 0.28, 0.22), 0)):
         instance(f'MI_{name}', cloth, dict(Metres=metres, Gold=gilt), dict(Tint=tint, Fuzz=fuzz), dict(Colour=f'{t}_C', Normal=f'{t}_N', Mask=f'{t}_R'))
 
     # His eyes: a dark pupil that can widen in a lit amber iris, under a clear lens
@@ -319,11 +337,18 @@ return normalize(float3(-d, 1.0));''', 3, W=g.node('WorldPosition'), T=g.node('T
     say('materials')
 
 
-def mesh(name):
-    for path in (f'/Game/Meshes/{name}', f'/Game/Meshes/{name}/{name}', f'/Game/Meshes/{name}/StaticMeshes/{name}'):
+def mesh(name, folder='Meshes'):
+    for path in (f'/Game/{folder}/{name}', f'/Game/{folder}/{name}/{name}', f'/Game/{folder}/{name}/StaticMeshes/{name}'):
         if lib.does_asset_exist(path):
             return lib.load_asset(path)
     raise RuntimeError(f'no mesh {name}')
+
+
+def ghost(component):
+    """Lets people pass through. Without the first line, the model's own collision comes back when the game starts."""
+    if isinstance(component, unreal.StaticMeshComponent):
+        component.set_editor_property('use_default_collision', False)
+    component.set_collision_profile_name('NoCollision')
 
 
 def dress():
@@ -384,8 +409,8 @@ def logic(bp, code, last, **variables):
 
 
 def visitor():
-    """The person in the room: the mouse looks, W A S D walks, Shift runs, the wheel zooms, Esc shows the pointer."""
-    bp = blueprint('BP_Visitor', unreal.DefaultPawn)
+    """The person in the world: the mouse looks, W A S D walks, Shift runs, Space jumps, F takes wing, the wheel zooms, Esc shows the pointer."""
+    bp = blueprint('BP_Walker', unreal.Character)
     sub, get = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem), unreal.SubobjectDataBlueprintFunctionLibrary
     parts = sub.k2_gather_subobject_data_for_blueprint(bp)
     names = [str(get.get_variable_name(get.get_data(h))) for h in parts]
@@ -395,17 +420,19 @@ def visitor():
         eye = get.get_object(get.get_data(handle))
         eye.set_editor_property('use_pawn_control_rotation', True)
         eye.set_editor_property('field_of_view', 78.0)
+        eye.set_editor_property('relative_location', unreal.Vector(0, 0, 75))
         unreal.BlueprintEditorLibrary.compile_blueprint(bp)
     cdo = unreal.get_default_object(bp.generated_class())
-    move = cdo.get_editor_property('movement_component')
-    for k, v in dict(max_speed=440.0, acceleration=1500.0, deceleration=1300.0, turning_boost=6.0).items():
+    move = cdo.get_editor_property('character_movement')
+    for k, v in dict(max_walk_speed=210.0, max_acceleration=1500.0, braking_deceleration_walking=1300.0, max_step_height=42.0, jump_z_velocity=430.0, air_control=0.35, max_fly_speed=4500.0,
+                     braking_deceleration_flying=26000.0, perch_radius_threshold=12.0).items():
         move.set_editor_property(k, v)
-    move.set_editor_property('constrain_to_plane', True)
-    move.set_editor_property('plane_constraint_normal', unreal.Vector(0, 0, 1))
-    cdo.get_editor_property('collision_component').set_editor_property('sphere_radius', 34.0)
-    cdo.get_editor_property('mesh_component').set_editor_property('visible', False)
-    cdo.set_editor_property('base_eye_height', 0.0)
-    cdo.set_editor_property('add_default_movement_bindings', False)
+    move.set_walkable_floor_angle(52.0)
+    capsule = cdo.get_editor_property('capsule_component')
+    capsule.set_editor_property('capsule_radius', 34.0)
+    capsule.set_editor_property('capsule_half_height', 90.0)
+    cdo.set_editor_property('base_eye_height', 75.0)
+    cdo.set_editor_property('use_controller_rotation_yaw', False)
     held = lambda *keys: '(or ' * (len(keys) - 1) + ' '.join(f'(Game|Player|IsInputKeyDown :self pc :Key "{k}")' + (')' if i else '') for i, k in enumerate(keys))
     axis = lambda more, less: f'(- (select {held(*more)} 1.0 0.0) (select {held(*less)} 1.0 0.0))'
     hit = lambda k: f'(Game|Player|WasInputKeyJustPressed :self pc :Key "{k}")'
@@ -427,10 +454,30 @@ def visitor():
   (Pawn|SetControlRotation :self pc :NewRotation (Math|Rotator|MakeRotator :Roll 0.0 :Pitch pitch :Yaw yaw))
   (bind ahead {axis(['W', 'Up'], ['S', 'Down'])})
   (bind aside {axis(['D'], ['A'])})
-  (bind pace (* (select {held('LeftShift', 'RightShift')} 1.0 0.48) (select (and (!= ahead 0.0) (!= aside 0.0)) 0.7071 1.0)))
-  (bind heading (Math|Rotator|MakeRotator :Roll 0.0 :Pitch 0.0 :Yaw yaw))
-  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|GetForwardVector heading) :ScaleValue (* ahead pace))
-  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|GetRightVector heading) :ScaleValue (* aside pace))
+  (bind here (Transformation|GetActorLocation :self self))
+  (bind out (> (Math|Vector|VectorLengthXY here) 1500.0))
+  (bind wet (< (.z here) -9470.0))
+  (bind fast {held('LeftShift', 'RightShift')})
+  (bind legs (Variables|Character|GetCharacterMovement))
+  (bind now (Utilities|Time|GetGameTimeinSeconds))
+  (if (and {hit('F')} (> now (Variables|Default|GetWingsAt)))
+    (Variables|Default|SetWingsAt (+ now 0.35))
+    (Variables|Default|SetWings (- 1.0 (Variables|Default|GetWings)))
+    (if (> (Variables|Default|GetWings) 0.5)
+      (Pawn|Components|CharacterMovement|SetMovementMode :self legs :NewMovementMode "MOVE_Flying")
+      (else
+        (Components|Movement|StopMovementImmediately :self legs)
+        (Pawn|Components|CharacterMovement|SetMovementMode :self legs :NewMovementMode "MOVE_Falling"))))
+  (bind flying (> (Variables|Default|GetWings) 0.5))
+  (Class|CharacterMovementComponent|SetMaxWalkSpeed :self legs :MaxWalkSpeed (select wet 170.0 (select fast (select out 760.0 440.0) 210.0)))
+  (Class|CharacterMovementComponent|SetMaxFlySpeed :self legs :MaxFlySpeed (select out (select fast 22000.0 4500.0) 400.0))
+  (Class|CharacterMovementComponent|SetMaxAcceleration :self legs :MaxAcceleration (select flying 14000.0 1500.0))
+  (bind heading (Math|Rotator|MakeRotator :Roll 0.0 :Pitch (select flying pitch 0.0) :Yaw yaw))
+  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|GetForwardVector heading) :ScaleValue ahead)
+  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|GetRightVector heading) :ScaleValue aside)
+  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|MakeVector 0.0 0.0 1.0) :ScaleValue (select flying (- (select (Game|Player|IsInputKeyDown :self pc :Key "SpaceBar") 1.0 0.0) (select (Game|Player|IsInputKeyDown :self pc :Key "LeftControl") 1.0 0.0)) 0.0))
+  (if (and {hit('SpaceBar')} (not flying))
+    (Character|Jump))
   (if shown
     (if (or {hit('Escape')} {hit('LeftMouseButton')})
       (Class|PlayerController|SetShowMouseCursor :self pc :bShowMouseCursor false)
@@ -438,13 +485,13 @@ def visitor():
     (elif {hit('Escape')}
       (Class|PlayerController|SetShowMouseCursor :self pc :bShowMouseCursor true)
       (Input|SetInputModeGameAndUI :PlayerController pc :bHideCursorDuringCapture false))))
-''', 'SetInputModeGameAndUI', Fov=78.0, FovGoal=78.0)
+''', 'SetInputModeGameAndUI', Fov=78.0, FovGoal=78.0, Wings=0.0, WingsAt=0.0)
 
     # One line of help, which fades after a few seconds and changes while the pointer is out
     hud = blueprint('BP_Hint', unreal.HUD)
     logic(hud, '''(event EventReceiveDrawHUD (SizeX SizeY)
   (bind shown (Class|PlayerController|GetShowMouseCursor :self (Game|GetPlayerController 0)))
-  (bind text (Utilities|String|SelectString :A "Esc or click to go back in   |   Alt + F4 to leave" :B "Move the mouse to look   |   W A S D to walk   |   Shift to run   |   Wheel to zoom   |   Esc for your pointer" :bPickA shown))
+  (bind text (Utilities|String|SelectString :A "Esc or click to go back in   |   Alt + F4 to leave" :B "Move the mouse to look   |   W A S D to walk   |   Shift to go faster   |   Space to jump   |   F to fly   |   Wheel to zoom   |   Esc for your pointer" :bPickA shown))
   (bind size (/ SizeY 720.0))
   (bind (w h) (HUD|GetTextSize :Text text :Font "/Engine/EngineFonts/Roboto.Roboto" :Scale size))
   (bind light (select shown 0.9 (Math|Float|Clamp(Float) (/ (- 12.0 (Utilities|Time|GetGameTimeinSeconds)) 2.0) 0.0 0.9)))
@@ -473,6 +520,8 @@ def visitor():
     for b in (who, gm):
         unreal.BlueprintEditorLibrary.compile_blueprint(b)
         lib.save_loaded_asset(b)
+    # The earlier visitor could only glide over a flat floor
+    lib.delete_asset('/Game/Visitor/BP_Visitor')
     say('visitor')
 
 
@@ -508,7 +557,7 @@ def mnemon():
             on, place = name + 'Hinge', ()
         c = part(name, unreal.StaticMeshComponent, on, *place)
         c.set_editor_property('static_mesh', mesh('Mnemon' + name))
-        c.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
+        ghost(c)
     # A little light of his own, so his face is never lost in the shade
     glow = part('Glow', unreal.PointLightComponent, 'Figure', (1.05, -0.45, 2.15))
     for k, v in dict(intensity_units=unreal.LightUnits.CANDELAS, intensity=1.6, source_radius=12.0, use_temperature=True, temperature=5400.0, attenuation_radius=320.0, cast_shadows=False,
@@ -603,7 +652,7 @@ def level():
     layout = json.loads((ART / 'layout.json').read_text())
     turns = layout.pop('turns')
     for f in sorted((ART / 'mesh').glob('*.glb')):
-        if f.stem.startswith(('Book', 'Scroll', 'Mnemon')):
+        if f.stem.startswith(('Book', 'Scroll', 'Mnemon', 'Leaf')) and f.stem != 'Leaves':
             continue
         for i, turn in enumerate(turns.get(f.stem, [0.0])):
             a = spawn(unreal.StaticMeshActor, f'{f.stem}_{i}' if f.stem in turns else f.stem, rot=(0, -turn, 0))
@@ -618,7 +667,7 @@ def level():
                 # Its light hangs just above the bowl, whose shadow would black out the lower shelves
                 c.set_cast_shadow(False)
             if f.stem == 'Water':
-                c.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
+                ghost(c)
 
     # Every book and scroll is its own instance, held bay by bay
     sub = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem)
@@ -638,7 +687,7 @@ def level():
                     raise RuntimeError(f'no component: {why}')
                 comp.set_static_mesh(mesh(name))
                 comp.set_mobility(unreal.ComponentMobility.STATIC)
-                comp.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
+                ghost(comp)
                 comp.set_num_custom_data_floats(5)
                 places = []
                 for i in mine:
@@ -654,22 +703,23 @@ def level():
         """A place in the room: degrees round from the first Muse's bay, and centimetres."""
         return math.cos(math.radians(turn)) * radius, -math.sin(math.radians(turn)) * radius, height
 
-    # Midday sun through the oculus, falling on the floor across the pool from the door
+    air(spawn)
+    # A beam through the oculus, as at midday, falls on the floor across the pool from the door
     oculus, patch = unreal.Vector(0, 0, 2320), unreal.Vector(*at(250, 560))
     aim = unreal.MathLibrary.find_look_at_rotation(oculus, patch)
-    sun = spawn(unreal.DirectionalLight, 'Sun', rot=(aim.pitch, aim.yaw, 0))
-    s = sun.light_component
-    s.set_mobility(unreal.ComponentMobility.MOVABLE)
-    for k, v in dict(intensity=16.0, indirect_lighting_intensity=6.0, volumetric_scattering_intensity=float(os.environ.get('KEEPER_SHAFT', '40')), light_source_angle=0.54, atmosphere_sun_light=True, use_temperature=True, temperature=5400.0).items():
-        s.set_editor_property(k, v)
-    spawn(unreal.SkyAtmosphere, 'Sky')
-    sky = spawn(unreal.SkyLight, 'SkyGlow').light_component
-    sky.set_mobility(unreal.ComponentMobility.MOVABLE)
-    for k, v in dict(real_time_capture=True, intensity=8.0, volumetric_scattering_intensity=0.3).items():
-        sky.set_editor_property(k, v)
-    fog = spawn(unreal.ExponentialHeightFog, 'Dust').component
-    for k, v in dict(fog_density=0.026, fog_height_falloff=0.02, enable_volumetric_fog=True, volumetric_fog_scattering_distribution=0.55, volumetric_fog_extinction_scale=1.0, volumetric_fog_distance=4500.0, start_distance=0.0).items():
-        fog.set_editor_property(k, v)
+    back = (oculus - patch).normal()
+    beam = spawn(unreal.SpotLight, 'Beam', (oculus + back * 9000).to_tuple(), (aim.pitch, aim.yaw, 0)).spot_light_component
+    beam.set_mobility(unreal.ComponentMobility.MOVABLE)
+    reach = 92.0 ** 2
+    for k, v in dict(intensity_units=unreal.LightUnits.CANDELAS, intensity=16.0 * reach, inner_cone_angle=1.42, outer_cone_angle=1.46, attenuation_radius=14000.0, source_radius=42.0, use_temperature=True, temperature=5400.0,
+                     indirect_lighting_intensity=6.0, volumetric_scattering_intensity=float(os.environ.get('KEEPER_SHAFT', '40')), cast_volumetric_shadow=True).items():
+        beam.set_editor_property(k, v)
+    dust = spawn(unreal.StaticMeshActor, 'Dust', (0, 0, 1200))
+    dust.static_mesh_component.set_static_mesh(lib.load_asset('/Engine/BasicShapes/Cube'))
+    dust.static_mesh_component.set_material(0, lib.load_asset('/Game/Materials/M_Dust'))
+    ghost(dust.static_mesh_component)
+    dust.static_mesh_component.set_cast_shadow(False)
+    dust.set_actor_scale3d(unreal.Vector(24, 24, 24.6))
 
     def point(label, at, power, radius, kelvin, reach, indirect=1.0):
         l = spawn(unreal.PointLight, label, at).point_light_component
@@ -696,21 +746,30 @@ def level():
         l = spawn(lib.load_blueprint_class('/Game/Visitor/BP_Flame'), f'Flame{n}', at(turn, 1020, 396))
         l.set_folder_path('Lamps')
 
-    pp = spawn(unreal.PostProcessVolume, 'Look')
-    pp.set_editor_property('unbound', True)
-    st = pp.get_editor_property('settings')
+    # Indoors the picture is set for lamplight; outside, the eye adapts to the day
     look = dict(auto_exposure_method=unreal.AutoExposureMethod.AEM_HISTOGRAM, auto_exposure_min_brightness=0.5, auto_exposure_max_brightness=0.5, auto_exposure_bias=float(os.environ.get('KEEPER_EV', '0.6')),
                 local_exposure_highlight_contrast_scale=0.65, local_exposure_shadow_contrast_scale=0.72, bloom_intensity=0.5, vignette_intensity=0.35, motion_blur_amount=0.0,
                 lumen_final_gather_quality=1.0, lumen_scene_lighting_quality=1.0, lumen_scene_detail=2.0, lumen_reflection_quality=1.0, lumen_max_trace_distance=6000.0,
                 lumen_ray_lighting_mode=unreal.LumenRayLightingModeOverride.HIT_LIGHTING_FOR_REFLECTIONS, film_grain_intensity=0.0)
-    for k, v in look.items():
-        st.set_editor_property('override_' + k, True)
-        st.set_editor_property(k, v)
-    pp.set_editor_property('settings', st)
+    day = look | dict(auto_exposure_min_brightness=1.5, auto_exposure_max_brightness=5.0, auto_exposure_bias=float(os.environ.get('KEEPER_DAY', '0.35')), auto_exposure_speed_up=2.2, auto_exposure_speed_down=1.4,
+                      lumen_max_trace_distance=20000.0, lumen_scene_detail=1.0, vignette_intensity=0.25, bloom_intensity=0.45, lumen_scene_view_distance=20000.0)
+    for name, values, inside in (('Daylight', day, False), ('Look', look, True)):
+        pp = spawn(unreal.PostProcessVolume, name, (0, 0, 1180) if inside else (0, 0, 0))
+        pp.set_editor_property('unbound', not inside)
+        if inside:
+            pp.set_actor_scale3d(unreal.Vector(11.7, 11.7, 12.2))
+            pp.set_editor_property('priority', 1.0)
+            pp.set_editor_property('blend_radius', 420.0)
+        st = pp.get_editor_property('settings')
+        for k, v in values.items():
+            st.set_editor_property('override_' + k, True)
+            st.set_editor_property(k, v)
+        pp.set_editor_property('settings', st)
 
-    # Just inside the door, looking across the pool
+    # The visitor wakes beside the pool, facing the doors as they swing open on the world
     door = turns['Door'][0]
-    spawn(unreal.PlayerStart, 'Start', at(door - 6, 880, 165), (0, 180 - door + 3, 0))
+    doors(spawn, door)
+    spawn(unreal.PlayerStart, 'Start', at(door, 560, 92), (0, -door, 0))
 
     def guard(label, where, radius):
         """Keeps the visitor from walking through something lower than their eyes."""
@@ -731,6 +790,7 @@ def level():
     his = spawn(lib.load_blueprint_class('/Game/Mnemon/BP_Mnemon'), 'Mnemon', at(54, 440), (0, 8, 0))
     guard('MnemonGuard', his.get_actor_location().to_tuple(), 40)
     guard('SphereGuard', at(turns['Armillary'][0], 890), 62)
+    outside_world(spawn)
     levels.save_current_level()
     # Models from earlier versions that nothing uses any more
     keep = {f.stem for f in (ART / 'mesh').glob('*.glb')}
@@ -740,6 +800,9 @@ def level():
             lib.delete_asset(path)
     say('level')
 
+
+# The world outside lives in its own file, and shares everything here
+exec(compile((ROOT / 'game' / 'Scripts' / 'outside.py').read_text(encoding='utf8'), 'outside.py', 'exec'), globals())
 
 if __name__ == '__main__':
     for step in STEPS:
