@@ -4,9 +4,21 @@ build.py runs this file inside itself, so everything defined there can be used h
 """
 import array
 
-SEA = -9500.0
-TREES = ('Cypress', 'Pine', 'Oak', 'Olive', 'Fir')
-GRASS = ('Grass0', 'Grass1', 'Poppies')
+SEA = json.loads((ART / 'world' / 'places.json').read_text())['sea'] * 100
+# Trees, and how thick their trunks are in centimetres
+TREES = dict(FirChild=0, PineChild=0, Fir=16, Pine=17, Spruce=9, Larch=10, Broad=60, Ash=10, Holm=36, Olive=30, Cypress=24, Stone=38, Balsam=30)
+GRASS = ('Turf', 'Tall', 'Flowers', 'Floor', 'Litter', 'Poppies')
+BUSHES = ('Laurel', 'Myrtle', 'Briar', 'Fern', 'Broom', 'Lavender', 'Rose')
+ROCKS = ('Boulder', 'Mossy', 'Crag', 'Log', 'Stump', 'Roots')
+
+
+def sort(name):
+    """What kind of thing a plant's name stands for: the family, from the tables above."""
+    for table, kind in ((TREES, 'tree'), (GRASS, 'grass'), (BUSHES, 'bush'), (ROCKS, 'rock')):
+        for k in table:
+            if name.startswith(k):
+                return kind
+    return None
 
 
 # ---------------------------------------------------------------- models
@@ -16,20 +28,26 @@ def shape_for_view(m, kind):
     before = m.get_editor_property('nanite_settings')
     ns = before.copy()
     ns.set_editor_property('enabled', kind != 'sea')
-    if kind == 'tree':
+    many = m.get_num_triangles(0)
+    some = lambda share: (ns.set_editor_property('fallback_target', unreal.NaniteFallbackTarget.PERCENT_TRIANGLES), ns.set_editor_property('fallback_percent_triangles', share))
+    if kind in ('tree', 'bush'):
         # Far crowns become little cubes of leaf, so woods stay thick to the horizon
         ns.set_editor_property('shape_preservation', unreal.NaniteShapePreservation.VOXELIZE)
-        ns.set_editor_property('fallback_target', unreal.NaniteFallbackTarget.PERCENT_TRIANGLES)
-        ns.set_editor_property('fallback_percent_triangles', 0.03)
+        some(0.02)
     elif kind == 'grass':
         ns.set_editor_property('shape_preservation', unreal.NaniteShapePreservation.PRESERVE_AREA)
-    elif kind == 'near':
+        some(0.05)
+    elif kind == 'home':
         # People walk on this copy, so it keeps close to the true ground
-        ns.set_editor_property('fallback_target', unreal.NaniteFallbackTarget.PERCENT_TRIANGLES)
-        ns.set_editor_property('fallback_percent_triangles', 0.22)
+        some(0.35)
+    elif kind == 'near':
+        some(0.12)
+    elif kind == 'wall':
+        some(0.05)
+    elif kind == 'far':
+        some(0.02)
     elif kind == 'solid':
-        ns.set_editor_property('fallback_target', unreal.NaniteFallbackTarget.PERCENT_TRIANGLES)
-        ns.set_editor_property('fallback_percent_triangles', 1.0 if m.get_num_triangles(0) < 200000 else 0.4)
+        some(1.0 if many < 200000 else 0.4)
     # Every change builds the model again, so change only what differs
     if ns.export_text() != before.export_text():
         m.set_editor_property('nanite_settings', ns)
@@ -45,7 +63,7 @@ def land():
         say(f'{folder}: {len(files)} models')
 
 
-SLOTS = {'gull': 'M_Bird', 'flame': 'M_Flame', 'fire': 'M_Fire', 'water': 'M_Water', 'pool': 'M_Water', 'land': 'M_Land', 'sea': 'M_Sea'}
+SLOTS = {'fall': 'M_Fall', 'brook': 'M_Brook', 'gull': 'M_Bird', 'flame': 'M_Flame', 'fire': 'M_Fire', 'water': 'M_Water', 'pool': 'M_Water', 'land': 'M_Land', 'sea': 'M_Sea'}
 
 
 def dressing():
@@ -53,20 +71,14 @@ def dressing():
     for source, folder in (('land', 'Land'), ('plants', 'Plants'), ('lands/mesh', 'Lands')):
         files = [f for f in sorted((ART / source).glob('*.glb')) if wanted(f)]
         for n, f in enumerate(files):
-            if n % 4 == 0:
+            if n % 4 == 0 or f.stat().st_size > 2e7:
                 unreal.SystemLibrary.collect_garbage()
             m = mesh(f.stem, folder)
-            for i, s in enumerate(m.get_editor_property('static_materials')):
-                slot = str(s.get_editor_property('material_slot_name'))
-                path = '/Game/Materials/' + SLOTS.get(slot, f'MI_{slot}')
-                if not lib.does_asset_exist(path):
-                    raise RuntimeError(f'{f.stem} wants {path}')
-                m.set_material(i, lib.load_asset(path))
-            kind = ('sea' if f.stem in ('Sea', 'DancePool', 'Beacon') else 'near' if '_near_' in f.stem else 'far' if source == 'land' else
-                    'sea' if f.stem == 'Gulls' else 'grass' if f.stem in (*GRASS, 'Broom', 'Lavender', 'Rose', 'Bush') else 'tree' if f.stem.startswith(TREES) else 'solid')
+            kind = ('sea' if f.stem in ('Sea', 'DancePool', 'Beacon', 'Gulls') or f.stem.startswith(('Fall_', 'Brook_')) else
+                    'home' if '_home_' in f.stem else 'wall' if f.stem.startswith('Cliff_') else 'near' if '_near_' in f.stem else 'far') if source == 'land' or f.stem in ('DancePool', 'Beacon', 'Gulls') else {'rock': 'solid', None: 'solid'}.get(sort(f.stem), sort(f.stem)) if source == 'plants' else 'solid'
             shape_for_view(m, kind)
             body = m.get_editor_property('body_setup')
-            if kind == 'tree':
+            if kind in ('tree', 'bush', 'grass'):
                 # Only the trunk stops you
                 meshes_tool = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
                 meshes_tool.remove_collisions(m)
@@ -75,7 +87,7 @@ def dressing():
                 agg = body.get_editor_property('agg_geom')
                 caps = agg.get_editor_property('sphyl_elems')
                 c = caps[0]
-                thick = dict(Cypress=24, Pine=38, Oak=36, Olive=34, Fir=30)[f.stem.rstrip('01')]
+                thick = max(next((v for k, v in TREES.items() if f.stem.startswith(k)), 0), 2)
                 for k, v in dict(center=unreal.Vector(0, 0, 110), radius=thick, length=260, rotation=unreal.Rotator()).items():
                     c.set_editor_property(k, v)
                 caps[0] = c
@@ -84,6 +96,18 @@ def dressing():
                 body.set_editor_property('collision_trace_flag', unreal.CollisionTraceFlag.CTF_USE_SIMPLE_AS_COMPLEX)
             elif body:
                 body.set_editor_property('collision_trace_flag', unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
+            # Last, because working on the collision can lose them
+            for i, s in enumerate(m.get_editor_property('static_materials')):
+                slot = str(s.get_editor_property('material_slot_name'))
+                path = '/Game/Materials/' + SLOTS.get(slot, f'MI_{slot}')
+                if not lib.does_asset_exist(path):
+                    raise RuntimeError(f'{f.stem} wants {path}')
+                have = s.get_editor_property('material_interface')
+                # Each change builds the model again
+                if not have or not have.get_path_name().startswith(path + '.'):
+                    m.set_material(i, lib.load_asset(path))
+            if any(not s.get_editor_property('material_interface').get_path_name().startswith('/Game/') for s in m.get_editor_property('static_materials')):
+                raise RuntimeError(f'{f.stem} lost its materials')
             lib.save_loaded_asset(m)
         say(f'{folder} dressed')
 
@@ -101,54 +125,81 @@ struct N { float h(float2 p) { p = frac(p * float2(0.1031, 0.1030)); p += dot(p,
     P = g.code('return LWCToFloat(W) * 0.01;', 3, W=g.node('WorldPosition'))
     N = g.node('VertexNormalWS')
     far = g.node('Distance', {'A': g.node('WorldPosition'), 'B': g.node('CameraPositionWS')})
-    m0 = g.tex('Near', 'land_near_M', g.code('return P.xy / 6144.0 + 0.5;', 2, P=P), 'M')
-    m1 = g.tex('Mid', 'land_mid_M', g.code('return P.xy / 24576.0 + 0.5;', 2, P=P), 'M')
-    m2 = g.tex('Far', 'land_far_M', g.code('return P.xy / 98304.0 + 0.5;', 2, P=P), 'M')
-    # x stream, y path, z woods, w meadow
-    marks = g.code('float r = max(abs(P.x), abs(P.y)); float4 a = lerp(A, B, smoothstep(2850, 3040, r)); return lerp(a, C, smoothstep(11300, 12200, r));', 4, P=P, A=(m0, 'RGBA'), B=(m1, 'RGBA'), C=(m2, 'RGBA'))
-    # How much of each ground: x rock, y path or shore, z shore, w snow
-    kinds = g.code(noise + '''float up = P.z + dot(P.xy, P.xy) / 12742000.0 + 95.0;
+    square = lambda wide: g.code(f'return P.xy / {wide} + 0.5;', 2, P=P)
+    across = dict(home=1536.0, near=6144.0, mid=24576.0, far=98304.0)
+    # x wet, y path, z woods, w meadow
+    M4 = [(g.tex(f'M{k}', f'land_{k}_M', square(w), 'M'), 'RGBA') for k, w in across.items()]
+    pick = 'float r = max(abs(P.x), abs(P.y)); '
+    marks = g.code(pick + 'float4 a = lerp(H, A, smoothstep(700, 760, r)); a = lerp(a, B, smoothstep(2850, 3040, r)); return lerp(a, C, smoothstep(11300, 12200, r));', 4, P=P, H=M4[0], A=M4[1], B=M4[2], C=M4[3])
+    C3 = [(g.tex(f'C{k}', f'land_{k}_C', square(across[k])), 'RGB') for k in ('near', 'mid', 'far')]
+    # The aerial photograph
+    photo = g.code(pick + 'float3 a = lerp(A, B, smoothstep(2850, 3040, r)); return lerp(a, C, smoothstep(11300, 12200, r));', 3, P=P, A=C3[0], B=C3[1], C=C3[2])
+    # How much of each ground: x rock, y path, z shore, w snow
+    sea = SEA / 100
+    height = f'float up = P.z + dot(P.xy, P.xy) / 12742000.0 + {-sea};'
+    kinds = g.code(noise + height + """
 float a = n.f(P.xy / 37.0), b = n.f(P.xy / 4.3), c = n.f(P.xy / 410.0);
-float rock = smoothstep(0.83, 0.68, V.z + (a - 0.5) * 0.16 + (b - 0.5) * 0.12);
-rock = max(rock, smoothstep(1300, 2100, up + (c - 0.5) * 700) * 0.75);
-float shore = smoothstep(4.2, 1.6, up + (a - 0.5) * 3.0) * (1 - rock * 0.7);
-float path = saturate(M.y * 1.25 - (b - 0.35) * 0.5) * smoothstep(0.12, 0.35, M.y);
-float snow = smoothstep(1500, 2050, up + (c - 0.5) * 900 + (a - 0.5) * 160) * smoothstep(0.34, 0.60, V.z + (a - 0.5) * 0.25);
-return float4(rock, saturate(path + smoothstep(0.55, 0.95, M.x) * 0.25), shore, snow);''', 4, P=P, V=N, M=marks)
-    flat = lambda metres: g.code(f'return P.xy / {metres};', 2, P=P)
-    grab = lambda name, uv: [g.tex(f'{name}{k}{uv.get_name()[-4:]}', f'{name}_{k}', uv, k) for k in 'CNR']
-    turf, earth, pebble = grab('turf', flat(2.3)), grab('earth', flat(1.9)), grab('pebble', flat(1.7))
-    wide = g.tex('TurfWide', 'turf_C', flat(21.0))
-    side = g.code('float3 a = abs(V); return a.x > a.y ? float2(P.y, -P.z) / 8.0 : float2(P.x, -P.z) / 8.0;', 2, P=P, V=N)
-    cliff = grab('cliff', side)
-    big = g.tex('CliffWide', 'cliff_C', g.code('return U * 0.17 + 0.3;', 2, U=side))
-    bigR = g.tex('CliffWideR', 'cliff_R', g.code('return U * 0.17 + 0.3;', 2, U=side), 'R')
-    colour = g.code(noise + '''float near = saturate(1.0 - D / 9000.0), mid = saturate(1.0 - D / 90000.0);
-float a = n.f(P.xy / 63.0), b = n.f(P.xy / 240.0 + 9.0), c = n.f(P.xy / 11.0);
-float3 g0 = lerp(float3(0.092, 0.132, 0.038), float3(0.200, 0.190, 0.075), saturate((a * 0.6 + b * 0.8 - 0.42) * 1.8));
-g0 = lerp(g0, float3(0.075, 0.105, 0.030), saturate(M.x * 1.4));
-float3 grass = g0 * lerp(1.0, TW / float3(0.115, 0.130, 0.055), 0.45 * mid) * lerp(1.0, T / float3(0.115, 0.130, 0.055), 0.65 * near);
-// Under trees, needles and shade; far off, the crowns themselves
-float3 floor_ = lerp(float3(0.10, 0.078, 0.045), grass, 0.35) * (0.7 + 0.6 * c);
-float3 crowns = lerp(float3(0.030, 0.046, 0.016), float3(0.055, 0.072, 0.026), a);
-float r = max(abs(P.x), abs(P.y));
-float3 ground = lerp(grass, lerp(floor_, crowns, smoothstep(5200, 8200, length(P.xy))), saturate(M.z * 1.1));
-float3 stone = lerp(BW, C * BW * 2.6, 0.35 + 0.4 * near) * lerp(float3(0.95, 0.90, 0.82), float3(0.80, 0.79, 0.78), b) * 0.92;
-stone = lerp(stone, grass * 0.8, saturate(V.z * 1.6 - 0.85) * 0.5);
+float rock = smoothstep(0.80, 0.62, V.z + (a - 0.5) * 0.18 + (b - 0.5) * 0.12);
+float pale = dot(F, float3(0.3, 0.5, 0.2)), leafy = F.g * 2.0 - F.r - F.b;
+rock = max(rock, smoothstep(0.16, 0.30, pale) * smoothstep(0.05, 0.0, leafy) * smoothstep(60, 200, up) * 0.95);
+float shore = smoothstep(1.5, 0.5, up + (a - 0.5) * 1.6 + (b - 0.5) * 0.5) * (1 - rock * 0.7);
+float path = saturate(M.y * 1.25 - (b - 0.35) * 0.6) * smoothstep(0.12, 0.35, M.y);
+float snow = smoothstep(1750, 2300, up + (c - 0.5) * 900 + (a - 0.5) * 160) * smoothstep(0.45, 0.70, V.z + (a - 0.5) * 0.25);
+return float4(rock, path, max(shore, smoothstep(0.45, 0.9, M.x)), snow);""", 4, P=P, V=N, M=marks, F=photo)
+    flat = lambda metres, turn=0.0: g.code(f'float2 p = P.xy / {metres}; return float2(p.x * {math.cos(turn)} - p.y * {math.sin(turn)}, p.x * {math.sin(turn)} + p.y * {math.cos(turn)});', 2, P=P)
+    pins = dict(C='C', N='N', R='R')
+    grab = lambda label, name, uv: [(g.tex(f'{label}{k}', f'g_{name}_{k}', uv, k), 'RGB') for k in 'CNR']
+    turf, litter, moss = grab('Turf', 'grass_path_2', flat(2.6)), grab('Litter', 'forrest_ground_01', flat(3.0)), grab('Leaves', 'leaves_forest_ground', flat(2.4, 0.9))
+    path, pebble = grab('Path', 'rocky_trail', flat(2.8)), grab('Pebble', 'ganges_river_pebbles', flat(2.4))
+    wild = grab('Wild', 'rocky_terrain_02', flat(9.0, 0.5))
+    side = lambda metres: g.code(f'float3 a = abs(V); return a.z > 0.75 ? P.xy / {metres} : a.x > a.y ? float2(P.y, -P.z) / {metres} : float2(P.x, -P.z) / {metres};', 2, P=P, V=N)
+    crag = grab('Crag', 'rock_face_03', side(7.0))
+    # The same granite, large and stood on end so its cracks run upright, taken from two places and mixed in patches so nothing repeats
+    upright = lambda metres, ox, oy: g.code(noise + f'float3 a = abs(V); float2 w = float2(n.v(P.yz / 160.0 + P.x / 210.0), n.v(P.xz / 180.0 + 7.0)) * 0.45; return (a.z > 0.75 ? P.yx / {metres} : a.x > a.y ? float2(P.z, P.y) / {metres} : float2(P.z, P.x) / {metres}) + w + float2({ox}, {oy});', 2, P=P, V=N)
+    face, other = grab('Face', 'rock_face_03', upright(37.0, 0, 0)), grab('Other', 'rock_face_03', upright(61.0, 0.37, 0.61))
+    patch = g.code(noise + 'return smoothstep(0.40, 0.60, n.f(P.xy / 47.0 + P.z / 31.0));', 1, P=P)
+    face = [g.code('return lerp(A, B, S);', 3, A=a, B=b, S=patch) for a, b in zip(face, other)]
+    second = grab('Turfy', 'grass_path_2', flat(4.3, 1.1))
+    turf = [g.code('return lerp(A, B, S);', 3, A=a, B=b, S=g.code(noise + 'return smoothstep(0.35, 0.65, n.f(P.xy / 5.3 + 3.0));', 1, P=P)) for a, b in zip(turf, second)]
+    snow = grab('Snow', 'snow_02', flat(5.0))
+    colour = g.code(noise + height + """
+float near = saturate(1.0 - D / 14000.0), close = smoothstep(90000.0, 25000.0, D);
+float a = n.f(P.xy / 63.0), b = n.f(P.xy / 240.0 + 9.0), c = n.f(P.xy / 7.0);
+// Grass: the photograph's own hue, made a little greener, with blades and earth showing up close
+float3 field = lerp(float3(0.070, 0.105, 0.030), float3(0.150, 0.150, 0.062), saturate((a * 0.6 + b * 0.8 - 0.45) * 1.8));
+float3 g0 = lerp(T / float3(0.292, 0.239, 0.139), 1.0, 0.25) * field;
+g0 = lerp(g0, E * float3(0.60, 0.62, 0.55), smoothstep(0.62, 0.78, c) * 0.35 * near);
+// Woods: needles and leaves
+float3 w0 = lerp(L * float3(0.34, 0.31, 0.30), Q * float3(0.62, 0.72, 0.8), smoothstep(0.35, 0.65, n.f(P.xy / 3.1 + 5.0)));
+w0 = lerp(w0, float3(0.045, 0.062, 0.018) * (0.6 + 0.9 * T.g / 0.239), smoothstep(0.45, 0.75, n.f(P.xy / 9.0 + 3.0)) * 0.7);
+float3 ground = lerp(g0, w0, smoothstep(0.25, 0.6, M.z + (c - 0.5) * 0.3));
+ground = lerp(F * float3(0.80, 0.86, 0.72), ground, close * step(length(P.xy), 2600.0));
+// Granite: pale and warm, streaked dark where water runs down it
+float3 h = normalize(float3(V.x, V.y, 0.0001)); float turn = smoothstep(0.25, 0.75, h.x * h.x);
+float wall = smoothstep(0.62, 0.30, V.z);
+#define SIDE(U, W, O) lerp(n.f(float2(P.x / U + O, P.z / W)), n.f(float2(P.y / U + O + 17.0, P.z / W)), turn)
+float streak = SIDE(9.0, 210.0, 0.0), wide = SIDE(55.0, 260.0, 3.0), patchy = SIDE(38.0, 44.0, 11.0);
+float fc = dot(CF, float3(0.33, 0.33, 0.33)) / 0.156, cc = dot(CR, float3(0.33, 0.33, 0.33)) / 0.156;
+float3 stone = lerp(float3(0.37, 0.355, 0.33), float3(0.46, 0.415, 0.345), patchy);
+stone = lerp(stone, float3(0.40, 0.305, 0.215), smoothstep(0.60, 0.80, wide) * 0.55 * wall);
+stone *= lerp(1.0, 0.42, smoothstep(0.52, 0.74, streak) * smoothstep(0.35, 0.6, wide) * wall);
+stone *= lerp(1.0, clamp(fc, 0.35, 1.7), 0.55) * lerp(1.0, clamp(cc, 0.3, 1.8), 0.25 + 0.5 * near);
+stone = lerp(lerp(stone, F * 1.05, 0.55 * (1.0 - close)), stone, wall);
+// Moss and small green things hold on where it is not too steep
+stone = lerp(stone, g0 * 0.8, smoothstep(0.55, 0.85, V.z + (patchy - 0.5) * 0.4) * 0.55 * smoothstep(900.0, 300.0, up));
 float3 o = lerp(ground, stone, K.x);
-o = lerp(o, E * float3(1.02, 0.98, 0.92), K.y);
-o = lerp(o, S * float3(1.05, 1.02, 0.96), K.z);
-float up = P.z + dot(P.xy, P.xy) / 12742000.0 + 95.0;
-o *= lerp(0.45, 1.0, smoothstep(-0.2, 0.9, up));
-return lerp(o, float3(0.86, 0.89, 0.93), K.w);''', 3, P=P, V=N, D=far, M=marks, K=kinds, T=(turf[0], 'RGB'), TW=(wide, 'RGB'), E=(earth[0], 'RGB'), S=(pebble[0], 'RGB'), C=(cliff[0], 'RGB'), BW=(big, 'RGB'))
-    normal = g.code('''float near = saturate(1.0 - D / 22000.0);
-float3 flat_ = lerp(lerp(T, E, K.y), S, K.z) * 1.0; flat_.xy *= 1.15 * near;
-float3 a = normalize(V + float3(flat_.xy, 0));
-float3 v = abs(V); float2 q = C.xy * 1.5 * saturate(1.0 - D / 90000.0);
-float3 b = normalize(V + (v.x > v.y ? float3(0, q.x, -q.y) : float3(q.x, 0, -q.y)));
-return normalize(lerp(lerp(a, b, K.x), V, K.w * 0.8));''', 3, V=N, D=far, K=kinds, T=(turf[1], 'RGB'), E=(earth[1], 'RGB'), S=(pebble[1], 'RGB'), C=(cliff[1], 'RGB'))
-    rough = g.code('float up = P.z + 95.0; float r = lerp(lerp(lerp(0.93, 0.86, K.x), E.g, K.y), S.g, K.z); r = lerp(r, 0.62, K.w); return clamp(r * lerp(0.35, 1.0, smoothstep(0.0, 1.0, up)), 0.2, 1);', 1, P=P, K=kinds, E=(earth[2], 'RGB'), S=(pebble[2], 'RGB'))
-    ao = g.code('return lerp(lerp(T.r, C.r * lerp(0.7, 1.0, B.r), K.x), E.r, K.y);', 1, T=(turf[2], 'RGB'), C=(cliff[2], 'RGB'), B=(bigR, 'RGB'), E=(earth[2], 'RGB'), K=kinds)
+o = lerp(o, E * float3(0.82, 0.86, 0.86), K.y);
+o = lerp(o, S * lerp(float3(0.75, 0.75, 0.72), float3(1.15, 1.12, 1.05), a), K.z);
+o *= lerp(0.42, 1.0, smoothstep(-0.15, 0.45, up));
+return lerp(o, SN * 2.0, K.w);""", 3, P=P, V=N, D=far, M=marks, K=kinds, F=photo, T=turf[0], L=litter[0], Q=moss[0], E=path[0], S=pebble[0], CR=crag[0], CF=face[0], SN=snow[0])
+    normal = g.code("""float near = saturate(1.0 - D / 16000.0);
+float3 t = lerp(T, normalize(L + Q), smoothstep(0.25, 0.6, M.z)); t = lerp(lerp(t, E, K.y), S, K.z);
+float3 a = normalize(V + float3(t.xy * 1.1 * near, 0));
+float3 v = abs(V); float2 q = CR.xy * 1.2 * saturate(1.0 - D / 40000.0) + CF.yx * float2(1.1, -1.1) * saturate(1.0 - D / 200000.0);
+float3 b = v.z > 0.75 ? normalize(V + float3(q, 0)) : normalize(V + (v.x > v.y ? float3(0, q.x, -q.y) : float3(q.x, 0, -q.y)));
+return normalize(lerp(lerp(a, b, K.x), V, K.w * 0.8));""", 3, V=N, D=far, K=kinds, M=marks, T=turf[1], L=litter[1], Q=moss[1], E=path[1], S=pebble[1], CR=crag[1], CF=face[1])
+    rough = g.code(height + ' float r = lerp(lerp(lerp(0.94, 0.80, K.x), E.g, K.y), S.g, K.z); r = lerp(r, 0.62, K.w); return clamp(r * lerp(0.35, 1.0, smoothstep(0.0, 0.5, up)), 0.2, 1);', 1, P=P, K=kinds, E=path[2], S=pebble[2])
+    ao = g.code('float g = lerp(T.r, L.r, M.z); return lerp(lerp(g, C.r * lerp(0.6, 1.0, B.r), K.x), E.r, K.y);', 1, T=turf[2], L=litter[2], C=crag[2], B=face[2], E=path[2], K=kinds, M=marks)
     g.out(BASE_COLOR=colour, NORMAL=normal, ROUGHNESS=rough, AMBIENT_OCCLUSION=ao, SPECULAR=g.node('Constant', r=0.32))
     g.done(tangent_space_normal=False, used_with_nanite=True)
 
@@ -156,25 +207,24 @@ return normalize(lerp(lerp(a, b, K.x), V, K.w * 0.8));''', 3, V=N, D=far, K=kind
     g = Graph('M_Sea')
     P = g.code('return LWCToFloat(W) * 0.01;', 3, W=g.node('WorldPosition'))
     t, far = g.node('Time'), g.node('Distance', {'A': g.node('WorldPosition'), 'B': g.node('CameraPositionWS')})
-    d0, d1 = g.tex('DepthNear', 'depth_near_H', g.code('return P.xy / 6144.0 + 0.5;', 2, P=P), 'H'), g.tex('DepthMid', 'depth_mid_H', g.code('return P.xy / 24576.0 + 0.5;', 2, P=P), 'H')
-    deep = g.code('float r = max(abs(P.x), abs(P.y)); float a = lerp(A, B, smoothstep(2850, 3040, r)) * 60.0 - 40.0; return lerp(-a, 40.0, smoothstep(11000, 12000, r));', 1, P=P, A=(d0, 'R'), B=(d1, 'R'))
+    d0, d1, d2 = (g.tex(f'Depth{k}', f'depth_{k}_H', g.code(f'return P.xy / {w} + 0.5;', 2, P=P), 'H') for k, w in (('near', 6144.0), ('mid', 24576.0), ('home', 1536.0)))
+    deep = g.code('float r = max(abs(P.x), abs(P.y)); float a = lerp(lerp(H, A, smoothstep(700, 760, r)), B, smoothstep(2850, 3040, r)) * 60.0 - 40.0; return lerp(-a, 40.0, smoothstep(11000, 12000, r));', 1, P=P, A=(d0, 'R'), B=(d1, 'R'), H=(d2, 'R'))
     normal = g.code(noise + '''float2 p = P.xy, d = 0; float foot = D * 0.01 * 0.0011;
 float gust = 0.55 + 0.9 * n.f(p / 310.0 + T * 0.01);
 for (int i = 0; i < 26; i++) {
-  float len = 46.0 * pow(0.80, i), k = 6.2832 / len, a = 0.6 + sin(i * 12.9898) * 1.25 * (0.35 + i * 0.03);
+  float len = 15.0 * pow(0.80, i), k = 6.2832 / len, a = 0.6 + sin(i * 12.9898) * 1.25 * (0.35 + i * 0.03);
   float2 w = float2(cos(a), sin(a));
   float2 bend = (float2(n.v(p / (len * 3.1) + i), n.v(p / (len * 3.1) + 40 + i)) - 0.5) * len * 0.9;
   float keep = saturate(len / max(foot * 14.0, 1e-4) - 0.6);
-  d += w * cos(dot(p + bend, w) * k + T * sqrt(9.8 * k) + i * 2.1) * 0.030 * keep * (i < 6 ? 1.0 : gust);
+  d += w * cos(dot(p + bend, w) * k + T * sqrt(9.8 * k) + i * 2.1) * 0.0135 * keep * (i < 4 ? 0.8 : gust);
 }
 return normalize(float3(-d, 1.0));''', 3, P=P, T=t, D=far)
     foam = g.code(noise + '''float a = n.f(P.xy / 1.3 + T * 0.10), b = n.f(P.xy / 7.0 - T * 0.05), c = n.f(P.xy / 0.35 - T * 0.12);
 float wave = 0.5 + 0.5 * sin(H * 3.1 + T * 0.85 + b * 5.0);
-float edge = smoothstep(1.7, 0.0, H) * smoothstep(0.35, 0.85, wave * 0.65 + a * 0.55);
-edge = max(edge, smoothstep(0.35, 0.02, H));
-return saturate(edge * (0.45 + c * 0.9)) * 0.85;''', 1, P=P, T=t, H=deep)
+float edge = smoothstep(0.30, 0.0, H) * smoothstep(0.45, 0.9, wave * 0.65 + a * 0.55);
+return saturate(edge * (0.3 + c * 0.8)) * 0.5;''', 1, P=P, T=t, H=deep)
     # Waves too small to see from afar still scatter the light
-    rough = g.code('return lerp(lerp(0.045, 0.24, saturate(pow(D / 900000.0, 0.45))), 0.6, F);', 1, D=far, F=foam)
+    rough = g.code('return lerp(lerp(0.035, 0.20, saturate(pow(D / 900000.0, 0.5))), 0.6, F);', 1, D=far, F=foam)
     g.node('SingleLayerWaterMaterialOutput', {'ScatteringCoefficients': g.vector('Scatter', (0.000018, 0.000095, 0.000150)), 'AbsorptionCoefficients': g.vector('Absorb', (0.0034, 0.00058, 0.00034))})
     g.out(BASE_COLOR=g.node('Constant3Vector', constant=unreal.LinearColor(0.75, 0.80, 0.82, 1)), ROUGHNESS=rough, SPECULAR=g.node('Constant', r=0.255), NORMAL=normal, OPACITY=foam)
     g.done(shading_model=unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER, tangent_space_normal=False)
@@ -208,6 +258,72 @@ return o;''', 3, U=a, T=g.node('Time'), R=own, O=g.node('ObjectPositionWS'), P=g
             ('red_flower', (0.58, 0.014, 0.006), (0.80, 0.045, 0.012), 0.0, 9, 0.4, (1.3, 0.5, 0.3)), ('rose_flower', (0.46, 0.020, 0.045), (0.86, 0.40, 0.42), 0.0, 4, 0.2, (1.0, 0.6, 0.6)), ('soil_flower', (0.02, 0.016, 0.014), (0.03, 0.02, 0.02), 0.0, 9, 0.2, (0.2, 0.2, 0.2))):
         instance(f'MI_{name}', leaf, dict(Silver=silver, Bend=bend, Flutter=flutter, Rough=0.7 if name in ('pine', 'fir', 'cypress') else 0.58), dict(ColourA=ca, ColourB=cb, Through=through))
 
+    # Scanned plants. The first coordinates place their pictures; the second hold the sway and a random number
+    wind = """float2 at = O.xy * 0.01; float ph = dot(at, float2(0.071, 0.043));
+float gust = 0.55 + 0.45 * sin(T * 0.55 - ph * 1.7) + 0.25 * sin(T * 0.23 - ph * 0.6);
+float sway = sin(T * 1.35 + ph * 6.0 + R * 6.28) * 0.6 + sin(T * 2.3 + R * 11.0) * 0.3 + 0.7;
+float s = U.x * U.x;
+float3 o = float3(0.82, -0.57, 0) * sway * gust * s * B;
+float f = T * 5.0 + U.y * 40.0 + dot(P.xyz, 0.011);
+o += float3(sin(f), cos(f * 1.13), sin(f * 0.83)) * F * gust * U.x;
+o.z -= s * gust * B * 0.22;
+return o;"""
+    for name, soft in (('M_ScanLeaf', True), ('M_ScanWood', False)):
+        g = Graph(name)
+        uv, u1, own = g.node('TextureCoordinate'), g.node('TextureCoordinate', coordinate_index=1), g.node('PerInstanceRandom')
+        c, n_, r_ = g.tex('Colour', 's_fern_02_C', uv), g.tex('Normal', 's_fern_02_N', uv, 'N'), g.tex('Mask', 's_fern_02_R', uv, 'R')
+        colour = g.code("""float k = frac(R * 7.31), q = frac(U.y * 5.7 + R * 3.1);
+float3 t = lerp(A, B, saturate(k * 0.75 + (q - 0.5) * 0.5 + 0.1));
+float l = dot(C, float3(0.3, 0.6, 0.1));
+return lerp(C, l * float3(1.3, 1.1, 0.5), S) * t * lerp(0.80, 1.18, q);""", 3, C=(c, 'RGB'), U=u1, R=own, A=g.vector('TintA', (1, 1, 1)), B=g.vector('TintB', (1, 1, 1)), S=g.scalar('Bleach', 0))
+        move = g.code(wind, 3, U=u1, T=g.node('Time'), R=own, O=g.node('ObjectPositionWS'), P=g.node('WorldPosition'), B=g.scalar('Bend', 10.0), F=g.scalar('Flutter', 0.6 if soft else 0.0))
+        rough = g.code('return clamp(M.g * K, 0.25, 1);', 1, M=(r_, 'RGB'), K=g.scalar('RoughTimes', 1.0))
+        g.out(BASE_COLOR=colour, ROUGHNESS=rough, NORMAL=(n_, 'RGB'), AMBIENT_OCCLUSION=(r_, 'R'), SPECULAR=g.node('Constant', r=0.3), WORLD_POSITION_OFFSET=move)
+        if soft:
+            g.out(SUBSURFACE_COLOR=g.code('return C * T;', 3, C=colour, T=g.vector('Through', (0.9, 1.1, 0.35))), OPACITY_MASK=(c, 'A'))
+            g.done(shading_model=unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE, blend_mode=unreal.BlendMode.BLEND_MASKED, opacity_mask_clip_value=0.36, two_sided=True, used_with_nanite=True, used_with_instanced_static_meshes=True, used_with_voxels=True)
+        else:
+            g.done(two_sided=True, used_with_nanite=True, used_with_instanced_static_meshes=True, used_with_voxels=True)
+    leaf, wood = (lib.load_asset(f'/Game/Materials/{k}') for k in ('M_ScanLeaf', 'M_ScanWood'))
+    one = (1, 1, 1)
+    # Greens differ from tree to tree; each kind has two ends to its range
+    tints = {'twig': ((0.85, 1.0, 0.75), (1.25, 1.35, 0.95)), 'leaves': ((0.80, 0.95, 0.70), (1.25, 1.25, 0.85)), 'grass': ((0.80, 1.0, 0.62), (1.30, 1.25, 0.80)), 'jacaranda': ((0.75, 0.95, 0.60), (1.30, 1.45, 0.75)), 'island': ((0.80, 0.90, 0.75), (1.10, 1.10, 0.95)), 'searsia': ((0.95, 1.15, 0.85), (1.6, 1.7, 1.1))}
+    for f in sorted((ART / 'tex').glob('s_*_C.png')):
+        k = f.stem[2:-2]
+        soft = any(q in k for q in ('twig', 'leaves', 'fern', 'shrub', 'grass', 'celandine', 'dandelion', 'nettle', 'periwinkle', 'moss_01', 'weed', 'searsia'))
+        a, b = next((v for q, v in reversed(tints.items()) if q in k), (one, one)) if soft else ((0.88, 0.88, 0.88), (1.10, 1.08, 1.05))
+        low = any(q in k for q in ('fern', 'grass', 'celandine', 'dandelion', 'nettle', 'periwinkle', 'moss', 'weed', 'shrub'))
+        rock = any(q in k for q in ('rock', 'boulder', 'mountain', 'cliff', 'stump', 'trunk_0', 'dead', 'dry_', 'bark_debris', 'root'))
+        fade = 0
+        if (stone := next((v for q, v in dict(boulder_01=2.0, boulder_02=2.6, boulder_05=0.95, mountainside=2.0, cliff_02=2.2, rock_07=1.8, rock_09=3.0, rock_face=1.7, rock_moss=2.8, root_cluster=1.5).items() if q in k), 0)):
+            # Scans from red deserts and brown hills, brought to the pale grey of the valley's granite
+            fade, a, b = 0.6 if 'moss' in k or 'root' in k else 0.85, tuple(stone * c for c in (0.70, 0.84, 1.62)), tuple(stone * c for c in (0.85, 0.99, 1.85))
+        instance(f'MI_s_{k}', leaf if soft else wood, dict(Bleach=fade, Bend=0.0 if rock else 9.0 if low else 13.0, Flutter=(0.35 if low else 0.7) if soft else 0.0), dict(TintA=a, TintB=b), dict(Colour=f's_{k}_C', Normal=f's_{k}_N', Mask=f's_{k}_R'))
+    for k, a, b in (('jacaranda_tree_leaves', (2.1, 1.15, 0.28), (3.0, 1.75, 0.40)), ('tree_small_02_leaves', (2.6, 1.50, 0.35), (3.4, 2.2, 0.55))):
+        # The same trees in autumn
+        instance(f'MI_s_{k}_gold', leaf, dict(Bend=13.0, Flutter=0.7, Bleach=0.75), dict(TintA=a, TintB=b, Through=(1.2, 0.8, 0.2)), dict(Colour=f's_{k}_C', Normal=f's_{k}_N', Mask=f's_{k}_R'))
+
+    # Falling water: ropes of white that thin and part as they drop. The first coordinates: across, and metres fallen
+    g = Graph('M_Fall')
+    a, b, t = g.node('TextureCoordinate'), g.node('TextureCoordinate', coordinate_index=1), g.node('Time')
+    veil = g.code(noise + """float d = U.y, tf = d < 50 ? sqrt(d / 4.9) : 3.19 + (d - 50) / 31.0;
+float q = V.y * 40.0, u = U.x + (n.v(float2(d / 23.0, q)) - 0.5) * 0.10 * V.x;
+float s = n.f(float2(u * 9.0 + q, (tf - T) * 1.1)) * 0.55 + n.f(float2(u * 26.0 - q, (tf - T) * 2.3)) * 0.35 + n.f(float2(u * 70.0 + q, (tf - T) * 5.0)) * 0.22;
+float side = smoothstep(0.0, 0.22, U.x) * smoothstep(1.0, 0.78, U.x);
+return saturate((s - lerp(0.30, 0.52, saturate(V.x * 1.1)) ) * 3.2) * side * smoothstep(1.0, 0.86, V.x) * lerp(1.0, 0.62, frac(V.y * 3.0 + 0.8));""", 1, U=a, V=b, T=t)
+    g.out(BASE_COLOR=g.code('return lerp(float3(0.62, 0.70, 0.74), float3(0.93, 0.95, 0.96), A);', 3, A=veil), OPACITY=g.code('return A * 0.88;', 1, A=veil), ROUGHNESS=g.node('Constant', r=0.75), SPECULAR=g.node('Constant', r=0.1), NORMAL=g.node('Constant3Vector', constant=unreal.LinearColor(0, 0, 1, 1)))
+    g.done(blend_mode=unreal.BlendMode.BLEND_TRANSLUCENT, two_sided=True, translucency_lighting_mode=unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_NON_DIRECTIONAL)
+
+    # Mountain streams: clear and green over stones where they lie flat, white where they tumble
+    g = Graph('M_Brook')
+    a, b, t = g.node('TextureCoordinate'), g.node('TextureCoordinate', coordinate_index=1), g.node('Time')
+    foam = g.code(noise + """float v = U.y - T * lerp(1.6, 4.5, V.x); float s = n.f(float2(U.x * 5.0 + n.v(U.yx * float2(0.5, 3.0)) , v * 0.55)) * 0.6 + n.f(float2(U.x * 14.0, v * 1.4)) * 0.5;
+return saturate((s - lerp(0.72, 0.30, saturate(V.x * 2.2))) * 3.5);""", 1, U=a, V=b, T=t)
+    edge = g.code('return smoothstep(0.0, 0.16, U.x) * smoothstep(1.0, 0.84, U.x);', 1, U=a)
+    g.out(BASE_COLOR=g.code('return lerp(float3(0.030, 0.050, 0.042), float3(0.85, 0.89, 0.90), F);', 3, F=foam), OPACITY=g.code('return E * lerp(0.62, 0.95, F);', 1, E=edge, F=foam), ROUGHNESS=g.code('return lerp(0.08, 0.7, F);', 1, F=foam),
+          NORMAL=g.code(noise + 'float v = U.y - T * 1.8; float2 p = float2(U.x * 6.0, v * 0.8); float e = 0.15; float h = n.f(p); return normalize(float3((h - n.f(p + float2(e, 0))) * 1.6, (h - n.f(p + float2(0, e))) * 1.6, 1.0));', 3, U=a, T=t))
+    g.done(blend_mode=unreal.BlendMode.BLEND_TRANSLUCENT, translucency_lighting_mode=unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
+
     g = Graph('M_Bird')
     a = g.node('TextureCoordinate')
     beat = g.code('float t = T * 5.2 + U.x * 40.0; float glide = smoothstep(-0.2, 0.5, sin(T * 0.7 + U.x * 25.0)); return float3(0, 0, sin(t) * glide * U.y * 32.0 + U.y * (1 - glide) * 7.0);', 3, U=a, T=g.node('Time'))
@@ -235,27 +351,37 @@ def scatter(spawn, file, folder, wide=False):
     rows.frombytes((ART / 'world' / f'{file}.bin').read_bytes())
     holders, total = {}, 0
     for kind, *key, start, count in json.loads((ART / 'world' / 'plants.json').read_text())[file]:
-        low, tree, key = kind in GRASS, kind.startswith(TREES), tuple(key)
+        kind, _, dressed = kind.partition('~')
+        what, key = sort(kind), tuple(key)
         if key not in holders:
             holders[key] = spawn(unreal.Actor, f'{folder}_{key[0]}_{key[1]}')
             holders[key].set_folder_path(folder)
         root = sub.k2_gather_subobject_data_for_instance(holders[key])[0]
         handle, why = sub.add_new_subobject(unreal.AddNewSubobjectParams(parent_handle=root, new_class=unreal.InstancedStaticMeshComponent, blueprint_context=None))
         c = get.get_object(get.get_data(handle))
-        c.set_static_mesh(mesh(kind, 'Plants'))
+        m = mesh(kind, 'Plants')
+        c.set_static_mesh(m)
         c.set_mobility(unreal.ComponentMobility.STATIC)
-        solid = (tree or kind.startswith('Rock')) and not wide
+        if dressed:
+            for i, s in enumerate(m.get_editor_property('static_materials')):
+                other = f"/Game/Materials/MI_{s.get_editor_property('material_slot_name')}_{dressed}"
+                if lib.does_asset_exist(other):
+                    c.set_material(i, lib.load_asset(other))
+        near = not wide and max(abs(k + 0.5) for k in key) * 256 < 1500
+        solid = what in ('tree', 'rock') and near and 'Child' not in kind
         c.set_collision_profile_name('BlockAll')
         if not solid:
             ghost(c)
         c.set_editor_property('visible_in_ray_tracing', solid)
         c.set_editor_property('affect_distance_field_lighting', False)
         # Wind stops mattering a little way off; standing still, the shadows there can be kept from frame to frame
-        c.set_editor_property('world_position_offset_disable_distance', 3500 if low else 7000)
-        if low:
+        c.set_editor_property('world_position_offset_disable_distance', 3000 if what == 'grass' else 6000)
+        if what == 'grass':
             c.set_cull_distances(9000, 13000)
             c.set_cast_shadow(False)
-        elif kind in ('Broom', 'Lavender'):
+        elif kind.startswith('Fern'):
+            c.set_cull_distances(14000, 19000)
+        elif what == 'bush' or 'Child' in kind:
             c.set_cull_distances(30000, 42000)
         made = []
         for i in range(start * 7, (start + count) * 7, 7):
@@ -277,8 +403,11 @@ def outside_world(spawn):
         if name == 'Sea':
             ghost(c)
             c.set_cast_shadow(False)
-        if '_far_' in name:
+        if name.startswith(('Fall_', 'Brook_')) or '_far_' in name or name.startswith('Cliff_mid'):
             ghost(c)
+        if name.startswith(('Fall_', 'Brook_')):
+            c.set_cast_shadow(False)
+            c.set_editor_property('visible_in_ray_tracing', False)
     # A floor beneath the waves, just deep enough to swim
     b = spawn(unreal.StaticMeshActor, 'SwimFloor', (0, 0, SEA - 135 - 500))
     b.static_mesh_component.set_static_mesh(lib.load_asset('/Engine/BasicShapes/Cube'))
@@ -286,6 +415,18 @@ def outside_world(spawn):
     b.static_mesh_component.set_visibility(False)
     b.static_mesh_component.set_editor_property('visible_in_ray_tracing', False)
     b.static_mesh_component.set_cast_shadow(False)
+
+    # Spray hangs where each fall lands
+    for f in json.loads((ART / 'world' / 'places.json').read_text())['found']:
+        (x, y, z), high = f['foot'], f['top'][2] - f['foot'][2]
+        for k, (up, size, thick) in enumerate(((0.02, 0.16, 1.1), (0.16, 0.22, 0.35))):
+            a = spawn(unreal.LocalFogVolume, f"Spray_{f['name']}_{k}", (x * 100, -y * 100, (z + high * up) * 100))
+            a.set_folder_path('Land')
+            r = min(high * size, 95) / 5
+            a.set_actor_scale3d(unreal.Vector(r, r, r * 1.2))
+            c = a.get_component_by_class(unreal.LocalFogVolumeComponent)
+            for p, v in dict(radial_fog_extinction=thick, height_fog_extinction=0.0, fog_phase_g=0.25, fog_albedo=unreal.LinearColor(0.95, 0.97, 1.0, 1)).items():
+                c.set_editor_property(p, v)
 
     sub, get = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem), unreal.SubobjectDataBlueprintFunctionLibrary
     kit = {}
@@ -306,7 +447,7 @@ def outside_world(spawn):
             c = get.get_object(get.get_data(handle))
             c.set_static_mesh(m)
             c.set_mobility(unreal.ComponentMobility.STATIC)
-            if name in garden and not name.startswith(TREES):
+            if name in garden and sort(name) != 'tree':
                 ghost(c)
                 c.set_editor_property('visible_in_ray_tracing', False)
                 c.set_editor_property('world_position_offset_disable_distance', 7000)
@@ -346,7 +487,7 @@ def air(spawn):
         sky.set_editor_property(k, v)
     glow = spawn(unreal.SkyLight, 'SkyGlow').light_component
     glow.set_mobility(unreal.ComponentMobility.MOVABLE)
-    for k, v in dict(real_time_capture=True, intensity=1.25, volumetric_scattering_intensity=0.3, cloud_ambient_occlusion=False).items():
+    for k, v in dict(real_time_capture=True, intensity=1.7, volumetric_scattering_intensity=0.3, cloud_ambient_occlusion=False).items():
         glow.set_editor_property(k, v)
     clouds = spawn(unreal.VolumetricCloud, 'Clouds', (0, 0, SEA)).get_component_by_class(unreal.VolumetricCloudComponent)
     for k, v in dict(layer_bottom_altitude=5.2, layer_height=6.0, tracing_max_distance=70.0, material=lib.load_asset('/Engine/EngineSky/VolumetricClouds/m_SimpleVolumetricCloud_Inst'), view_sample_count_scale=0.6, shadow_view_sample_count_scale=0.6).items():

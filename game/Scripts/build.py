@@ -53,17 +53,10 @@ def textures():
         t.set_editor_property('compression_settings', {
             'H': unreal.TextureCompressionSettings.TC_HALF_FLOAT, 'C': unreal.TextureCompressionSettings.TC_BC7, 'N': unreal.TextureCompressionSettings.TC_NORMALMAP}.get(kind, unreal.TextureCompressionSettings.TC_MASKS))
         t.set_editor_property('lod_group', unreal.TextureGroup.TEXTUREGROUP_WORLD_NORMAL_MAP if kind == 'N' else unreal.TextureGroup.TEXTUREGROUP_WORLD)
-        lib.save_loaded_asset(t)
-    sharpen()
-    say(f'{len(files)} textures')
-
-
-def sharpen():
-    """Keeps every texture at full detail; streaming leaves these models blurry in the packaged game."""
-    for path in lib.list_assets('/Game/Textures'):
-        t = lib.load_asset(path)
+        # Streaming leaves these blurry in the packaged game, so every texture stays at full detail
         t.set_editor_property('never_stream', True)
         lib.save_loaded_asset(t)
+    say(f'{len(files)} textures')
 
 
 def importer(tangents=True):
@@ -475,7 +468,7 @@ def visitor():
   (bind aside {axis(['D'], ['A'])})
   (bind here (Transformation|GetActorLocation :self self))
   (bind out (> (Math|Vector|VectorLengthXY here) 1500.0))
-  (bind wet (< (.z here) -9470.0))
+  (bind wet (< (.z here) -1570.0))
   (bind fast {held('LeftShift', 'RightShift')})
   (bind legs (Variables|Character|GetCharacterMovement))
   (bind now (Utilities|Time|GetGameTimeinSeconds))
@@ -822,7 +815,7 @@ def level():
                 local_exposure_highlight_contrast_scale=0.65, local_exposure_shadow_contrast_scale=0.72, bloom_intensity=0.5, vignette_intensity=0.35, motion_blur_amount=0.0,
                 lumen_final_gather_quality=1.0, lumen_scene_lighting_quality=1.0, lumen_scene_detail=2.0, lumen_reflection_quality=1.0, lumen_max_trace_distance=6000.0,
                 lumen_ray_lighting_mode=unreal.LumenRayLightingModeOverride.HIT_LIGHTING_FOR_REFLECTIONS, film_grain_intensity=0.0)
-    day = look | dict(auto_exposure_min_brightness=1.5, auto_exposure_max_brightness=5.0, auto_exposure_bias=float(os.environ.get('KEEPER_DAY', '0.35')), auto_exposure_speed_up=2.2, auto_exposure_speed_down=1.4,
+    day = look | dict(auto_exposure_min_brightness=0.55, auto_exposure_max_brightness=5.0, local_exposure_shadow_contrast_scale=0.55, auto_exposure_bias=float(os.environ.get('KEEPER_DAY', '0.35')), auto_exposure_speed_up=2.2, auto_exposure_speed_down=1.4,
                       lumen_max_trace_distance=20000.0, lumen_scene_detail=1.0, vignette_intensity=0.25, bloom_intensity=0.45, lumen_scene_view_distance=20000.0)
     for name, values, inside in (('Daylight', day, False), ('Look', look, True)):
         pp = spawn(unreal.PostProcessVolume, name, (0, 0, 1180) if inside else (0, 0, 0))

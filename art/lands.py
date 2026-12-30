@@ -21,7 +21,7 @@ from library import NAMES, OUT, TAU, TURNS, Piece, arc, place, text_shapes
 WORLD = OUT / 'world'
 INFO = json.loads((WORLD / 'places.json').read_text())
 SITES, SEA = INFO['sites'], INFO['sea']
-NEAR = np.load(WORLD / 'near.npy')
+NEAR, HOME = np.load(WORLD / 'near.npy'), np.load(WORLD / 'home.npy')
 EARTH = 6371000.0
 LANDS = []
 rnd = random.Random(77)
@@ -31,11 +31,11 @@ DOOR = TURNS[0]
 
 def ground(x, y):
     """The land's height, with the Earth's curve, as the visitor stands on it."""
-    n, d = len(NEAR), 2.0
+    a, d = (HOME, 0.75) if max(abs(x), abs(y)) < 758 else (NEAR, 2.0)
+    n = len(a)
     u, v = x / d + n / 2 - 0.5, y / d + n / 2 - 0.5
     i, j = int(u), int(v)
     p, q = u - i, v - j
-    a = NEAR
     return float((a[j, i] * (1 - p) + a[j, i + 1] * p) * (1 - q) + (a[j + 1, i] * (1 - p) + a[j + 1, i + 1] * p) * q) - (x * x + y * y) / (2 * EARTH)
 
 
@@ -451,7 +451,7 @@ def kleio():
     """History: a great temple, half fallen."""
     x0, y0, z = SITES['kleio'][:3]
     z = ground(x0, y0)
-    yaw = math.radians(20)
+    yaw = math.radians(64)
     p = Piece('Kleio', 'marble', 'ashlar', 'flag')
     m = Matrix.Translation((x0, y0, z)) @ Matrix.Rotation(yaw, 4, 'Z')
     W, L = 17.0, 38.0
@@ -515,7 +515,7 @@ def euterpe():
     x, y, _ = SITES['euterpe'][:3]
     z = ground(x, y)
     p = Piece('Euterpe', 'marble', 'gilt', 'bronze')
-    m = Matrix.Translation((x, y, z)) @ Matrix.Rotation(math.radians(140), 4, 'Z')
+    m = Matrix.Translation((x, y, z)) @ Matrix.Rotation(math.atan2(24 - y, 33 - x) + math.pi / 2, 4, 'Z')
     for i in range(5):
         p.revolve([(13 - i * 1.6, -2), (13 - i * 1.6, 0.36 * (i + 1) - 0.03), (12.97 - i * 1.6, 0.36 * (i + 1)), (0.001, 0.36 * (i + 1))], seg=120, mat='marble', matrix=m)
     slab(p, 9.0, 5.0, 1.8, 0, 0, 1.8, 'marble', m, 0.08)
@@ -557,25 +557,25 @@ def thaleia():
                 break
     r, a, hx, hy = best
     print('harbour', best)
-    while len(spots) < 64 and tries < 9000:
+    while len(spots) < 46 and tries < 9000:
         tries += 1
-        t, q = rnd.uniform(0, TAU), 18 + 128 * math.sqrt(rnd.random())
+        t, q = rnd.uniform(0, TAU), 14 + 104 * math.sqrt(rnd.random())
         x, y = cx + math.cos(t) * q, cy + math.sin(t) * q
         z = ground(x, y)
         gx, gy = (ground(x + 3, y) - ground(x - 3, y)) / 6, (ground(x, y + 3) - ground(x, y - 3)) / 6
-        if z < SEA + 3.5 or math.hypot(gx, gy) > 0.42:
+        if z < SEA + 1.6 or math.hypot(gx, gy) > 0.55 or math.hypot(x, y) < 165 or min(math.hypot(x - a, y - b) - c for a, b, _, c in INFO['pillars']) < 34:
             continue
-        if min((math.hypot(x - u, y - v) for u, v in spots), default=99) < 11.5 or np.hypot(path[:, 0] - x, path[:, 1] - y).min() < 7.5:
+        if min((math.hypot(x - u, y - v) for u, v in spots), default=99) < 10.8 or np.hypot(path[:, 0] - x, path[:, 1] - y).min() < 7.5:
             continue
         spots.append((x, y))
         # Doors look down to the water
         yaw = math.degrees(math.atan2(hy - y, hx - x)) + 90 + rnd.choice((-90, 0, 0, 0, 90)) + rnd.uniform(-12, 12)
         stand(f'House{rnd.randrange(3)}', x, y, z - 0.15 + abs(gx) + abs(gy), yaw=yaw, scale=rnd.uniform(0.92, 1.1))
-    high = sorted(((ground(cx + math.cos(t) * q, cy + math.sin(t) * q), t, q) for t in np.linspace(0, TAU, 40) for q in (160, 185)), reverse=True)
+    high = sorted(((ground(cx + math.cos(t) * q, cy + math.sin(t) * q), t, q) for t in np.linspace(0, TAU, 60) for q in (112, 130)), reverse=True)
     put = []
     for z, t, q in high:
         x, y = cx + math.cos(t) * q, cy + math.sin(t) * q
-        if min((math.hypot(x - u, y - v) for u, v in put), default=99) > 24 and len(put) < 4:
+        if min((math.hypot(x - u, y - v) for u, v in put), default=99) > 40 and len(put) < 2 and math.hypot(x, y) > 190 and z < SEA + 48 and min(math.hypot(x - a, y - b) - c for a, b, _, c in INFO['pillars']) > 45:
             put.append((x, y))
             yaw = math.degrees(math.atan2(hy - y, hx - x)) + 90
             stand('Windmill', x, y, z, yaw=yaw)
@@ -583,20 +583,25 @@ def thaleia():
             stand('Sails', x + math.sin(k) * 3.7, y - math.cos(k) * 3.7, z + 8.2, yaw=yaw, spin=[0, 14 + len(put), 0])
     p = Piece('Harbour', 'pave', 'ashlar', 'wood', 'bronze')
     m = Matrix.Translation((hx, hy, SEA)) @ Matrix.Rotation(a, 4, 'Z')
-    slab(p, 95, 6.0, 9.0, 40, 0, -7.2, 'ashlar', m, 0.08)
-    slab(p, 95.4, 6.5, 0.25, 40, 0, 1.8, 'pave', m, 0.04)
-    q = m @ Matrix.Translation((86, 0, 0)) @ Matrix.Rotation(math.radians(68), 4, 'Z')
-    slab(p, 70, 6.0, 9.0, 32, 0, -7.2, 'ashlar', q, 0.08)
-    slab(p, 70.4, 6.5, 0.25, 32, 0, 1.8, 'pave', q, 0.04)
-    for i in range(16):
-        p.revolve([(0.22, 0), (0.17, 0.12), (0.15, 0.5), (0.24, 0.62), (0.001, 0.68)], seg=16, mat='bronze', matrix=m @ Matrix.Translation((6 + i * 5.2, 2.6, 2.05)))
+    slab(p, 70, 5.0, 9.0, 25, 0, -7.9, 'ashlar', m, 0.08)
+    slab(p, 70.4, 5.5, 0.25, 25, 0, 1.1, 'pave', m, 0.04)
+    q = m @ Matrix.Translation((58, 0, 0)) @ Matrix.Rotation(math.radians(68), 4, 'Z')
+    slab(p, 44, 5.0, 9.0, 20, 0, -7.9, 'ashlar', q, 0.08)
+    slab(p, 44.4, 5.5, 0.25, 20, 0, 1.1, 'pave', q, 0.04)
+    for i in range(11):
+        p.revolve([(0.22, 0), (0.17, 0.12), (0.15, 0.5), (0.24, 0.62), (0.001, 0.68)], seg=16, mat='bronze', matrix=m @ Matrix.Translation((4 + i * 4.9, 2.2, 1.35)))
     p.build()
-    for i in range(9):
-        w = m @ Vector((14 + i * 7.6, 6.4 + rnd.uniform(0, 1.2), 0))
+    for i in range(7):
+        w = m @ Vector((12 + i * 6.6, 5.9 + rnd.uniform(0, 1.2), 0))
         stand('Boat', w.x, w.y, SEA - 0.05, yaw=math.degrees(a) + 90 + rnd.uniform(-10, 10), scale=rnd.uniform(0.8, 1.1), roll=rnd.uniform(-3, 3))
-    for d, b, k in ((700, 40, 1.9), (1050, 14, 2.2), (1500, 62, 2.6), (2100, 30, 3.0), (2600, -12, 3.0), (3600, 22, 3.4), (4300, 48, 3.4), (900, -20, 1.8)):
-        x, y = 700 + math.cos(math.radians(b)) * d, 100 + math.sin(math.radians(b)) * d
-        stand('Boat', x, y, SEA - 0.1 - (x * x + y * y) / (2 * EARTH), yaw=rnd.uniform(-40, 60), scale=k)
+    # Sails out on the lake
+    sail, tries = 0, 0
+    while sail < 9 and tries < 4000:
+        tries += 1
+        x, y = rnd.uniform(-900, 700), rnd.uniform(60, 1500)
+        if max(ground(x + u, y + v) for u in (-40, 0, 40) for v in (-40, 0, 40)) < SEA - 2:
+            stand('Boat', x, y, SEA - 0.06 - (x * x + y * y) / (2 * EARTH), yaw=rnd.uniform(0, 360), scale=rnd.uniform(1.2, 2.0))
+            sail += 1
     return hx, hy, a
 
 
@@ -605,8 +610,8 @@ def melpomene():
     x, y = SITES['melpomene'][:2]
     z = ground(x, y)
     p = Piece('Melpomene', 'marble', 'ashlar', 'pave', 'porphyry', 'wood')
-    # The seats look out to the bay
-    m = Matrix.Translation((x, y, z)) @ Matrix.Rotation(math.radians(-12), 4, 'Z')
+    # The seats look past the library to the lake and the great wall
+    m = Matrix.Translation((x, y, z)) @ Matrix.Rotation(math.radians(68), 4, 'Z')
     a0, a1 = math.radians(88), math.radians(272)
     line, r, h = [], 11.4, 0.5
     line += [(r, -0.3), (r, h)]
@@ -737,7 +742,7 @@ def erato():
     lay_flat(p, 'pave')
     p.build()
     # Beds between the rings
-    for r, step, kind, size in ((11.0, 0.75, 'Lavender', 1.0), (12.4, 0.75, 'Lavender', 1.0), (17.4, 1.15, 'Rose', 0.8), (19.9, 1.25, 'Rose', 0.85), (25.6, 0.8, 'Lavender', 1.1), (27.2, 0.8, 'Lavender', 1.1), (28.9, 1.2, 'Rose', 0.9), (34.6, 0.95, 'Bush', 0.8)):
+    for r, step, kind, size in ((11.0, 0.75, 'Lavender', 1.0), (12.4, 0.75, 'Lavender', 1.0), (17.4, 1.15, 'Rose', 0.8), (19.9, 1.25, 'Rose', 0.85), (25.6, 0.8, 'Lavender', 1.1), (27.2, 0.8, 'Lavender', 1.1), (28.9, 1.2, 'Rose', 0.9), (34.4, 1.5, 'Myrtle2', 0.8)):
         n = int(TAU * r / step)
         for i in range(n):
             a = TAU * i / n
@@ -760,7 +765,7 @@ def polymnia():
         z = min(ground(x + dx, y + dy) for dx in (-3, 0, 3) for dy in (-3, 0, 3)) if i else ground(x, y)
         m = Matrix.Translation((x, y, z)) @ Matrix.Rotation(rnd.uniform(0, TAU), 4, 'Z')
         if i in (0, 1, 2, 4, 6):
-            k = r / 34
+            k = r / 30
             # A chapel with its golden dome
             slab(p, 9 * k + 3, 7 * k + 3, 7 * k + 8, 0, 0, -6, 'ashlar', m, 0.08)
             t = 7 * k + 2
@@ -904,13 +909,13 @@ def kalliope():
 
 
 def olympus():
-    """Far across the water the gods have a hall, large enough to be seen from here."""
-    far = np.load(WORLD / 'far.npy')
-    n, d = len(far), 64.0
+    """At the valley's end the gods have a hall on the mountain, large enough to be seen from here."""
+    far, d = np.load(WORLD / 'mid.npy'), 8.0
+    n = len(far)
     X, Y = np.meshgrid((np.arange(n) - n / 2 + 0.5) * d, (np.arange(n) - n / 2 + 0.5) * d)
-    away = np.hypot(X, Y)
-    # The summit that stands highest as seen from the library, so nothing hides it
-    rise = np.where(np.hypot(X - 25000, Y - 18500) < 7500, (far - away ** 2 / (2 * EARTH)) / np.maximum(away, 1), -9)
+    away, turn = np.hypot(X, Y), np.degrees(np.arctan2(Y, X))
+    # The summit that stands highest at the valley's end, as seen from the library
+    rise = np.where((away > 6500) & (away < 10500) & (np.abs(turn + 24) < 9), (far - away ** 2 / (2 * EARTH)) / np.maximum(away, 1), -9)
     j, i = np.unravel_index(rise.argmax(), far.shape)
     x, y = (i - n / 2 + 0.5) * d, (j - n / 2 + 0.5) * d
     z = float(far[j, i]) - (x * x + y * y) / (2 * EARTH)
@@ -918,7 +923,7 @@ def olympus():
     p = Piece('Olympus', 'white', 'gilt')
     m = Matrix.Translation((x, y, z)) @ Matrix.Rotation(math.atan2(y, x) + math.pi, 4, 'Z')
     # Terraces climb the summit like a city, and the hall stands on the last
-    G = 1.7
+    G = 0.62
     line, r, top = [], 300 * G, 60 * G
     for k in range(8):
         line += [(r, top), (r, top - 62 * G)]
@@ -949,7 +954,7 @@ def olympus():
 
 def aqueduct():
     """Water for the spring comes down from the mountains on tall arches."""
-    a, b = np.array([-790.0, -381.0]), np.array([-62.0, -121.0])
+    a, b = np.array([-226.0, -378.0]), np.array([-24.0, -30.0])
     run = np.linalg.norm(b - a)
     n = int(run / 14)
     yaw = math.degrees(math.atan2(*(b - a)[::-1]))
@@ -972,8 +977,8 @@ def aqueduct():
 
 def birds():
     """Gulls over the water and the towers."""
-    for (x, y), up, turn in ((SITES['thaleia'][:2], 34, 11), (SITES['kalliope'][:2], 74, 13), (SITES['polymnia'][:2], 215, 9), (SITES['terpsichore'][:2], 38, 12), ((150, 170), 34, 10)):
-        stand('Gulls', x + 20, y - 60 if y < 1500 else y, ground(x, y) + up, yaw=rnd.uniform(0, 360), spin=[0, 0, -turn])
+    for (x, y), up, turn in (((SITES['thaleia'][0] + 60, SITES['thaleia'][1] + 90), 34, 11), (SITES['kalliope'][:2], 74, 13), (SITES['polymnia'][:2], 60, 9), (SITES['terpsichore'][:2], 38, 12), (SITES['euterpe'][:2], 52, 10)):
+        stand('Gulls', x, y, ground(x, y) + up, yaw=rnd.uniform(0, 360), spin=[0, 0, -turn])
 
 
 def main():

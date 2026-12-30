@@ -10,31 +10,38 @@ scrolls are separate objects, so each can come to hold a piece of knowledge. Mne
 librarian, stands by the pool and turns to look at you; his mind and voice, and the lectern, come
 next.
 
-Bronze doors open on the world outside: a gulf in a mythical Greece, 98 km across. Each Muse has a land
-of her own there, and whatever you can see from the library's terrace you can walk or fly to:
+Bronze doors open on Yosemite Valley, drowned to make a fjord. The library stands on a wooded point in the
+lake, facing the 900 m wall of El Capitan. The land is the real one, measured by the US Geological Survey:
+the last kilometre and a half to 75 cm, and 98 km of mountains and coast beyond it. Waterfalls, forests
+and meadows stand where the aerial photographs show them. The lands of the Muses are gathered round the library,
+most of them a few minutes' walk away:
 
 | Muse | Knowledge | Her land |
 | --- | --- | --- |
 | Kleio | history | a great temple, half fallen |
-| Euterpe | music | a bronze lyre as tall as a tower |
+| Euterpe | music | a golden lyre as tall as a tower, on an islet |
 | Thaleia | comedy, the fields | a white village, its windmills and harbour |
-| Melpomene | tragedy | a theatre that opens toward the sea |
+| Melpomene | tragedy | a theatre that looks past the library to the great wall |
 | Terpsichore | dance | a ring of stone dancers round a pool |
 | Erato | love poetry | a round temple among roses and lavender |
 | Polymnia | hymns | a monastery on towers of rock |
-| Ourania | the stars | an observatory under a turning golden sphere |
-| Kalliope | epic song | a lighthouse, burning by day |
+| Ourania | the stars | an observatory on El Capitan, under a turning golden sphere |
+| Kalliope | epic song | a lighthouse, burning by day, where the lake narrows |
 
-Far across the water stands snowy Olympus, with the gods' hall on its summit. Nothing here is
-downloaded: the land, plants, textures, models, controls and level are all made by scripts.
+At the valley's end the gods have their hall on a summit. The land and its photographs are in the public
+domain; the trees, grass, rocks and ground are scans from [Poly Haven](https://polyhaven.com) (CC0).
+Everything else is made by scripts.
 
 ```
 python art/textures.py                                          # needs numpy, opencv-python, pillow
 blender -b --factory-startup --python art/library.py            # needs Blender 5.2
 blender -b --factory-startup --python art/mnemon.py             # his cloak is draped by simulation
-python art/terrain.py                                           # rivers and rain wear the land down; needs Visual Studio's C compiler
+python art/fetch.py                                             # downloads the land, photographs and scans, about 3.5 GB
+python art/scans.py                                             # turns the scanned plants and rocks into models
 python art/plants.py
+python art/terrain.py shape cliffs tiles masks                  # needs Visual Studio's C compiler
 blender -b --factory-startup --python art/lands.py
+python art/terrain.py scatter pack
 sh game/Scripts/run.sh textures,meshes,materials,scenery        # needs Unreal 5.8
 sh game/Scripts/run.sh land
 sh game/Scripts/run.sh dressing                                 # these two need much memory: set KEEPER_ONLY to do a few models at a time

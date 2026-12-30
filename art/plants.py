@@ -1,4 +1,4 @@
-"""Grows the plants and rocks of the world around the library, leaf by leaf.
+"""Grows the plants that no scan was found for, leaf by leaf: temple trees, roses, lavender, poppies, gulls.
 
     python plants.py [name ...]
 
@@ -190,20 +190,6 @@ def oak(name, seed):
     return p.save()
 
 
-def olive(name, seed):
-    p = Plant(name, seed)
-    rng, H = p.rng, 5.6
-    ends, dirs = [], []
-    # Old olives split into several twisted stems
-    for i in range(3):
-        a = i * 2.1 + rng.uniform(-0.4, 0.4)
-        e, d = p.boughs((math.cos(a) * 0.14, math.sin(a) * 0.14, -0.35), (math.cos(a) * 0.45, math.sin(a) * 0.45, 1), 2.5, 0.21, 3, (5, 4, 4), (0.75, 0.75, 0.8), up=0.1, wander=0.55, first=0.5, height=H)
-        ends.append(e)
-        dirs.append(d)
-    crown(p, np.concatenate(ends), np.concatenate(dirs), 56000, 'olive', 0.115, 0.026, 0.17, H, soft=0.45)
-    return p.save()
-
-
 def fir(name, seed):
     p = Plant(name, seed)
     rng, H = p.rng, 17.0 - (seed % 2) * 3
@@ -224,20 +210,6 @@ def fir(name, seed):
         at = np.stack([np.interp(u, t, pts[:, k]) for k in range(3)], 1) + side * off[:, None] - UP * (np.abs(off) * 0.22 + rng.random(n) * 0.22)[:, None]
         way = unit(d * 0.75 + side * np.sign(off)[:, None] * 0.65 + rng.normal(0, 0.22, (n, 3)) - UP * 0.12)
         p.leaves('fir', at, way, rng.uniform(0.20, 0.40, n), rng.uniform(0.05, 0.085, n), unit(UP + rng.normal(0, 0.25, (n, 3))), 0.3 + 0.6 * f, np.clip(0.25 + u * 0.85, 0, 1), unit(d * 0.6 + UP * 0.8)[None].repeat(n, 0), 0.6)
-    return p.save()
-
-
-def bush(name, seed):
-    p = Plant(name, seed)
-    rng = p.rng
-    ends, dirs = [], []
-    for i in range(9):
-        a = i * 2.4
-        s = rng.uniform(0.2, 0.9)
-        e, d = p.boughs((math.cos(a) * 0.12, math.sin(a) * 0.12, -0.1), (math.cos(a) * s, math.sin(a) * s, 0.8), 0.75, 0.025, 2, (4, 4), (0.8, 0.9), height=1.6)
-        ends.append(e)
-        dirs.append(d)
-    crown(p, np.concatenate(ends), np.concatenate(dirs), 9000, 'bush', 0.075, 0.042, 0.09, 1.6)
     return p.save()
 
 
@@ -277,16 +249,6 @@ def stems(p, mat, n, spread, high, wide, out=0.5, sway=1.0, base=0.0):
     return at + way * L[:, None], way
 
 
-def broom(name, seed):
-    p = Plant(name, seed)
-    tips, way = stems(p, 'bush', 420, 0.22, 1.25, 0.012, 0.85)
-    rng, n = p.rng, 1900
-    k = rng.integers(0, len(tips), n)
-    at = tips[k] - way[k] * rng.uniform(0, 0.55, n)[:, None]
-    p.leaves('gold_flower', at, unit(way[k] + rng.normal(0, 0.8, (n, 3))), 0.050, 0.036, None, 1.0, 0.9, unit(at - [0, 0, 0.4]), 0.6)
-    return p.save()
-
-
 def lavender(name, seed):
     p = Plant(name, seed)
     rng = p.rng
@@ -303,8 +265,7 @@ def grass(name, seed):
     """Three metres of meadow. The blades bend, and their roots sit a little under the ground."""
     p = Plant(name, seed)
     rng = p.rng
-    tall = dict(Grass0=0.26, Grass1=0.46, Poppies=0.30)[name]
-    n = dict(Grass0=2600, Grass1=2000, Poppies=2100)[name]
+    tall, n = 0.30, 2100
     # Tufts, not an even lawn
     c = rng.uniform(-1.6, 1.6, (170, 2))
     k = rng.integers(0, len(c), n)
@@ -313,7 +274,7 @@ def grass(name, seed):
     L = tall * rng.gamma(9, 1 / 9, n) * (0.8 + 0.4 * (k % 7) / 6)
     out = np.stack([np.cos(a), np.sin(a), 0 * a], 1)
     side = np.stack([-np.sin(a), np.cos(a), 0 * a], 1)
-    w = rng.uniform(0.0035, 0.0075, n) * (1.0 if name != 'Grass1' else 0.75)
+    w = rng.uniform(0.0035, 0.0075, n)
     curl = rng.uniform(0.15, 0.95, n)
     rows = []
     for t, q in ((0.0, 1.0), (0.4, 0.92), (0.75, 0.6), (1.0, 0.0)):
@@ -325,15 +286,8 @@ def grass(name, seed):
     r = rng.random(n)
     i = np.arange(n)[:, None] * 7
     tri = np.concatenate([i + q for q in ([0, 1, 3], [0, 3, 2], [2, 3, 5], [2, 5, 4], [4, 5, 6])])
-    mat = 'hay' if name == 'Grass1' else 'grass'
-    p.add(mat, P.reshape(-1, 3), N.reshape(-1, 3), np.stack([np.repeat(r, 7), np.tile(T, n)], 1), np.stack([np.tile(T, n), np.tile(0.35 + 0.65 * T, n)], 1), tri)
-    if name == 'Grass1':
-        # Seed heads
-        m = rng.choice(n, 420, False)
-        tip, k2 = P[m, 6], np.repeat(np.arange(420), 7)
-        at = tip[k2] - UP * (rng.random(len(k2)) * 0.09)[:, None]
-        p.leaves('hay', at, unit(UP + out[m][k2] * 0.5 + rng.normal(0, 0.35, (len(k2), 3))), 0.030, 0.007, None, 1.0, 1.0, np.tile(UP, (len(k2), 1)), 0.6, tip=True)
-    flowers = dict(Grass0=[('white_flower', 34, 0.017, 9)], Grass1=[], Poppies=[('red_flower', 120, 0.034, 5), ('white_flower', 60, 0.016, 9), ('violet_flower', 45, 0.014, 6)])[name]
+    p.add('grass', P.reshape(-1, 3), N.reshape(-1, 3), np.stack([np.repeat(r, 7), np.tile(T, n)], 1), np.stack([np.tile(T, n), np.tile(0.35 + 0.65 * T, n)], 1), tri)
+    flowers = [('red_flower', 120, 0.034, 5), ('white_flower', 60, 0.016, 9), ('violet_flower', 45, 0.014, 6)]
     for mat2, count, size, petals in flowers:
         a = rng.uniform(-1.6, 1.6, (count, 2))
         high = tall * rng.uniform(0.95, 1.5, count)
@@ -378,51 +332,8 @@ def gulls(name, seed):
     return p.save()
 
 
-def rock(name, seed):
-    """A boulder about a metre across: a ball cut by planes, then weathered."""
-    rng = np.random.default_rng(seed)
-    n = 72
-    faces = []
-    u, v = np.meshgrid(np.linspace(-1, 1, n + 1), np.linspace(-1, 1, n + 1))
-    P, T, at = [], [], 0
-    for ax in range(3):
-        for s in (-1, 1):
-            q = np.zeros((n + 1, n + 1, 3))
-            q[..., ax], q[..., (ax + 1) % 3], q[..., (ax + 2) % 3] = s, np.tan(u * np.pi / 4), np.tan(v * np.pi / 4)
-            P.append(unit(q).reshape(-1, 3))
-            i = (np.arange(n)[:, None] * (n + 1) + np.arange(n)).ravel() + at
-            t = np.concatenate([np.stack([i, i + 1, i + n + 2], 1), np.stack([i, i + n + 2, i + n + 1], 1)])
-            T.append(t if s > 0 else t[:, ::-1])
-            at += (n + 1) ** 2
-    d, T = np.concatenate(P), np.concatenate(T)
-    r = np.full(len(d), 1.0)
-    cuts = unit(rng.normal(size=(17, 3)))
-    off = rng.uniform(0.60, 0.92, 17)
-    dots = d @ cuts.T
-    hit = np.where(dots > 0.05, off / np.maximum(dots, 0.05), 9)
-    k = 26.0
-    r = -np.log(np.exp(-k * r) + np.exp(-k * hit).sum(1)) / k
-    for o in range(6):
-        f = 2.2 * 1.9 ** o
-        w = unit(rng.normal(size=(9, 3))) * f
-        r += 0.055 / 1.75 ** o * np.sin(d @ w.T + rng.uniform(0, 6.3, 9)).sum(1) / 3
-    p = d * r[:, None] * [0.62, 0.52, 0.45]
-    e = np.zeros_like(p)
-    fn = np.cross(p[T[:, 1]] - p[T[:, 0]], p[T[:, 2]] - p[T[:, 0]])
-    key = np.unique(np.round(d, 5), axis=0, return_inverse=True)[1].ravel()
-    acc = np.zeros((key.max() + 1, 3))
-    for c in range(3):
-        np.add.at(acc, key[T[:, c]], fn)
-    N = unit(acc[key])
-    ax = np.abs(N).argmax(1)
-    uv = np.where((ax == 0)[:, None], p[:, [1, 2]], np.where((ax == 1)[:, None], p[:, [0, 2]], p[:, [0, 1]]))
-    OUT.mkdir(parents=True, exist_ok=True)
-    glb.write(OUT / f'{name}.glb', [('rock', p + [0, 0, 0.18], N, uv, T)])
-    return f'{name}: {len(T):,} triangles'
-
-
-ALL = {'Cypress0': (cypress, 1), 'Cypress1': (cypress, 2), 'Pine0': (pine, 3), 'Pine1': (pine, 4), 'Oak0': (oak, 5), 'Oak1': (oak, 6), 'Olive0': (olive, 7), 'Olive1': (olive, 8), 'Fir0': (fir, 9), 'Fir1': (fir, 10),
-       'Bush': (bush, 11), 'Broom': (broom, 12), 'Rose': (rose, 20), 'Gulls': (gulls, 21), 'Lavender': (lavender, 13), 'Grass0': (grass, 14), 'Grass1': (grass, 15), 'Poppies': (grass, 16), 'Rock0': (rock, 17), 'Rock1': (rock, 18), 'Rock2': (rock, 19)}
+ALL = {'Cypress0': (cypress, 1), 'Cypress1': (cypress, 2), 'Stone0': (pine, 3), 'Stone1': (pine, 4), 'Holm0': (oak, 5), 'Holm1': (oak, 6), 'Balsam0': (fir, 9),
+       'Rose': (rose, 20), 'Lavender': (lavender, 13), 'Poppies': (grass, 16), 'Gulls': (gulls, 21)}
 
 
 def one(name):

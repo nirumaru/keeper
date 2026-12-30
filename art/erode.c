@@ -151,3 +151,78 @@ API void waves(const float *x, const float *y, float *out, long long count, cons
         out[k] += amp * (ridge ? 1 - 2 * fabsf(w) : w);
     }
 }
+
+/* ---- Cliffs. A height for each place cannot show ledges and cracks in an upright wall, so the walls
+   are cut from solid rock: f is how far a point stands outside the stone, and the skin where f = 0 is meshed. */
+static unsigned hash3(int x, int y, int z) { unsigned h = (unsigned)x * 374761393u + (unsigned)y * 668265263u + (unsigned)z * 2147483647u + 974711u; h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16; return h * 2654435761u; }
+static float lump(float x, float y, float z) {
+    float fx = floorf(x), fy = floorf(y), fz = floorf(z); int i = (int)fx, j = (int)fy, k = (int)fz; float u = x - fx, v = y - fy, w = z - fz, s = 0;
+    u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v); w = w * w * (3 - 2 * w);
+    for (int c = 0; c < 8; c++) s += (hash3(i + (c & 1), j + ((c >> 1) & 1), k + (c >> 2)) >> 8) / 16777216.0f * ((c & 1) ? u : 1 - u) * ((c & 2) ? v : 1 - v) * ((c & 4) ? w : 1 - w);
+    return s * 2 - 1;
+}
+static float ridge3(float x, float y, float z) { return 1 - 2 * fabsf(lump(x, y, z)); }
+static float at2(const float *a, int n, float u, float v) {
+    if (u < 0) u = 0; if (v < 0) v = 0; if (u > n - 1.001f) u = n - 1.001f; if (v > n - 1.001f) v = n - 1.001f;
+    int i = (int)u, j = (int)v; float p = u - i, q = v - j; const float *b = a + (long long)j * n + i;
+    return (b[0] * (1 - p) + b[1] * p) * (1 - q) + (b[n] * (1 - p) + b[n + 1] * p) * q;
+}
+/* Granite: long upright corners and cracks, a few ledges, flakes that have fallen away */
+static float granite(float x, float y, float z) {
+    float bx = x + 9 * lump(x / 60, y / 60, z / 130), by = y + 9 * lump(x / 60 + 7, y / 60, z / 130);
+    float a = 4.6f * ridge3(bx / 46, by / 46, z / 420);
+    a += 1.9f * ridge3(bx / 13, by / 13, z / 120 + 5);
+    float led = lump(x / 150, y / 150, z / 26 + 0.4f * lump(x / 40, y / 40, z / 40)); a += 2.6f * (led > 0 ? led : led * 0.3f);
+    float fl = lump(x / 24 + 3, y / 24, z / 48); a += fl > 0.18f ? 1.5f : fl < -0.3f ? -1.2f : 0;
+    a += 0.75f * lump(x / 5.2f, y / 5.2f, z / 7.5f) + 0.38f * lump(x / 2.4f, y / 2.4f, z / 2.9f);
+    return a;
+}
+/* One block of cells of size s with its corner at (x0, y0, z0). Returns counts; call with enough room. */
+API int cliff(const float *h, const float *top, const float *bottom, const float *lean, const float *amp, const float *keep, int n, float d, float x0, float y0, float z0, float s, int nx, int ny, int nz, float *P, float *N, unsigned *T, int maxp, int maxt, int *ntri) {
+    int mx = nx + 3, my = ny + 3, mz = nz + 3; long long M = (long long)mx * my * mz;
+    float *f = malloc(4 * M); int *id = malloc(4 * M); int np = 0, nt = 0;
+    #define AT(i, j, k) (((long long)(k) * my + (j)) * mx + (i))
+    for (int j = 0; j < my; j++) for (int i = 0; i < mx; i++) {
+        float x = x0 + (i - 1) * s, y = y0 + (j - 1) * s, u = x / d + n * 0.5f - 0.5f, v = y / d + n * 0.5f - 0.5f;
+        float g = at2(h, n, u, v), c = at2(lean, n, u, v), a = at2(amp, n, u, v), hi = at2(top, n, u, v) + 0.5f * lump(x / 7, y / 7, 1), lo = at2(bottom, n, u, v);
+        for (int k = 0; k < mz; k++) {
+            float z = z0 + (k - 1) * s, e = (z - g) * c;
+            /* The rock may bulge and crack sideways, but never rise above the rim or sink below the foot nearby */
+            if (a > 0.004f && e > -14 && e < 14) { e -= a * granite(x, y, z); if (z - hi > e) e = z - hi; if (z - lo < e) e = z - lo; }
+            f[AT(i, j, k)] = e;
+        }
+    }
+    for (long long q = 0; q < M; q++) id[q] = -1;
+    for (int k = 0; k < mz - 1; k++) for (int j = 0; j < my - 1; j++) for (int i = 0; i < mx - 1; i++) {
+        float c[8]; int in = 0; for (int q = 0; q < 8; q++) { c[q] = f[AT(i + (q & 1), j + ((q >> 1) & 1), k + (q >> 2))]; in += c[q] < 0; }
+        if (!in || in == 8) continue;
+        float X = 0, Y = 0, Z = 0; int m = 0;
+        static const int E[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        for (int e = 0; e < 12; e++) { int a = E[e][0], b = E[e][1]; if ((c[a] < 0) == (c[b] < 0)) continue; float t = c[a] / (c[a] - c[b]);
+            X += (a & 1) + t * ((b & 1) - (a & 1)); Y += ((a >> 1) & 1) + t * (((b >> 1) & 1) - ((a >> 1) & 1)); Z += (a >> 2) + t * ((b >> 2) - (a >> 2)); m++; }
+        if (np >= maxp) goto out;
+        X /= m; Y /= m; Z /= m;
+        P[np * 3] = x0 + (i - 1 + X) * s; P[np * 3 + 1] = y0 + (j - 1 + Y) * s; P[np * 3 + 2] = z0 + (k - 1 + Z) * s;
+        float gx = (c[1] - c[0]) * (1 - Y) * (1 - Z) + (c[3] - c[2]) * Y * (1 - Z) + (c[5] - c[4]) * (1 - Y) * Z + (c[7] - c[6]) * Y * Z;
+        float gy = (c[2] - c[0]) * (1 - X) * (1 - Z) + (c[3] - c[1]) * X * (1 - Z) + (c[6] - c[4]) * (1 - X) * Z + (c[7] - c[5]) * X * Z;
+        float gz = (c[4] - c[0]) * (1 - X) * (1 - Y) + (c[5] - c[1]) * X * (1 - Y) + (c[6] - c[2]) * (1 - X) * Y + (c[7] - c[3]) * X * Y;
+        float l = sqrtf(gx * gx + gy * gy + gz * gz) + 1e-9f; N[np * 3] = gx / l; N[np * 3 + 1] = gy / l; N[np * 3 + 2] = gz / l;
+        id[AT(i, j, k)] = np++;
+    }
+    /* A face across every edge that passes through the skin; each block owns the edges that start inside it */
+    for (int k = 1; k <= nz; k++) for (int j = 1; j <= ny; j++) for (int i = 1; i <= nx; i++) {
+        float a = f[AT(i, j, k)]; float w = at2(keep, n, (x0 + (i - 1) * s) / d + n * 0.5f - 0.5f, (y0 + (j - 1) * s) / d + n * 0.5f - 0.5f); if (w < 0.5f) continue;
+        for (int ax = 0; ax < 3; ax++) {
+            float b = f[AT(i + (ax == 0), j + (ax == 1), k + (ax == 2))]; if ((a < 0) == (b < 0)) continue;
+            int q[4];
+            if (ax == 0) { q[0] = id[AT(i, j - 1, k - 1)]; q[1] = id[AT(i, j, k - 1)]; q[2] = id[AT(i, j, k)]; q[3] = id[AT(i, j - 1, k)]; }
+            else if (ax == 1) { q[0] = id[AT(i - 1, j, k - 1)]; q[1] = id[AT(i - 1, j, k)]; q[2] = id[AT(i, j, k)]; q[3] = id[AT(i, j, k - 1)]; }
+            else { q[0] = id[AT(i - 1, j - 1, k)]; q[1] = id[AT(i, j - 1, k)]; q[2] = id[AT(i, j, k)]; q[3] = id[AT(i - 1, j, k)]; }
+            if (q[0] < 0 || q[1] < 0 || q[2] < 0 || q[3] < 0 || nt + 2 > maxt) continue;
+            int fl = a < 0; unsigned *t = T + nt * 3;
+            t[0] = q[0]; t[1] = q[fl ? 1 : 2]; t[2] = q[fl ? 2 : 1]; t[3] = q[0]; t[4] = q[fl ? 2 : 3]; t[5] = q[fl ? 3 : 2]; nt += 2;
+        }
+    }
+out:
+    free(f); free(id); *ntri = nt; return np;
+}
