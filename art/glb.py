@@ -38,3 +38,13 @@ def write(path, parts):
         f.write(struct.pack('<4sII', b'glTF', 2, 28 + len(head) + size) + struct.pack('<I4s', len(head), b'JSON') + head + struct.pack('<I4s', size, b'BIN\0'))
         for raw in blob:
             f.write(raw)
+
+
+def points(path):
+    """Just the points of a model written here, Z up again."""
+    raw = open(path, 'rb').read()
+    n = struct.unpack('<I', raw[12:16])[0]
+    doc = json.loads(raw[20:20 + n])
+    a = doc['accessors'][doc['meshes'][0]['primitives'][0]['attributes']['POSITION']]
+    p = np.frombuffer(raw, '<f4', a['count'] * 3, 28 + n + doc['bufferViews'][a['bufferView']]['byteOffset']).reshape(-1, 3)
+    return np.stack([p[:, 0], -p[:, 2], p[:, 1]], 1)

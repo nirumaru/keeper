@@ -63,7 +63,7 @@ def land():
         say(f'{folder}: {len(files)} models')
 
 
-SLOTS = {'fall': 'M_Fall', 'brook': 'M_Brook', 'gull': 'M_Bird', 'flame': 'M_Flame', 'fire': 'M_Fire', 'water': 'M_Water', 'pool': 'M_Water', 'land': 'M_Land', 'sea': 'M_Sea'}
+SLOTS = {'fall': 'M_Fall', 'brook': 'M_Brook', 'plume': 'M_Plume', 'mist': 'M_Mist', 'gull': 'M_Bird', 'flame': 'M_Flame', 'fire': 'M_Fire', 'water': 'M_Water', 'pool': 'M_Water', 'land': 'M_Land', 'sea': 'M_Sea'}
 
 
 def dressing():
@@ -121,6 +121,13 @@ struct N { float h(float2 p) { p = frac(p * float2(0.1031, 0.1030)); p += dot(p,
   float v(float2 p) { float2 i = floor(p), f = frac(p); f = f * f * (3 - 2 * f); return lerp(lerp(h(i), h(i + float2(1, 0)), f.x), lerp(h(i + float2(0, 1)), h(i + 1), f.x), f.y); }
   float f(float2 p) { float s = 0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * v(p); p = mul(p, float2x2(1.6, 1.2, -1.2, 1.6)); a *= 0.5; } return s / 0.9375; } } n;
 '''
+    # What the lake's surface, its bed and the view from below must agree on. Metres and seconds
+    lake = noise.replace('} n;', '''  // The slow lift and fall of the whole surface, which makes the edge creep up the stones and back
+  float tide(float2 p, float t) { return (0.040 * sin(t * 0.85 + v(p / 43.0) * 10.0) + 0.022 * sin(t * 1.55 + v(p / 21.0 + 5.0) * 12.0)) * smoothstep(1500.0, 700.0, length(p)); }
+  // Bright nets of light, where ripples focus the sun
+  float net(float2 p, float t) { float2 i = p; float c = 0; for (int k = 0; k < 4; k++) { float q = t * (1.0 - 2.7 / (k + 2.0)); i = p + float2(cos(q - i.x) + sin(q + i.y), sin(q - i.y) + cos(q + i.x)); c += 1.0 / length(float2(p.x / (sin(i.x + q) * 200.0), p.y / (cos(i.y + q) * 200.0))); } c = 1.17 - pow(abs(c / 4.0), 1.4); return saturate(pow(abs(c), 8.0)); }
+  // Distance to the nearest joint between bubbles
+  float lace(float2 p) { p += (float2(f(p * 1.7), f(p * 1.7 + 19.0)) - 0.5) * 1.5; float2 i = floor(p), f = frac(p); float a = 9, b = 9; for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) { float2 o = float2(x, y), q = o + float2(h(i + o), h(i + o + 37.7)) - f; float d = dot(q, q); if (d < a) { b = a; a = d; } else if (d < b) b = d; } return sqrt(b) - sqrt(a); } } n;''')
     g = Graph('M_Land')
     P = g.code('return LWCToFloat(W) * 0.01;', 3, W=g.node('WorldPosition'))
     N = g.node('VertexNormalWS')
@@ -145,7 +152,7 @@ rock = max(rock, smoothstep(0.16, 0.30, pale) * smoothstep(0.05, 0.0, leafy) * s
 float shore = smoothstep(1.5, 0.5, up + (a - 0.5) * 1.6 + (b - 0.5) * 0.5) * (1 - rock * 0.7);
 float path = saturate(M.y * 1.25 - (b - 0.35) * 0.6) * smoothstep(0.12, 0.35, M.y);
 float snow = smoothstep(1750, 2300, up + (c - 0.5) * 900 + (a - 0.5) * 160) * smoothstep(0.45, 0.70, V.z + (a - 0.5) * 0.25);
-return float4(rock, path, max(shore, smoothstep(0.45, 0.9, M.x)), snow);""", 4, P=P, V=N, M=marks, F=photo)
+return float4(rock, path, max(shore, smoothstep(0.35, 0.8, M.x + (b - 0.5) * 0.5) * (1 - rock)), snow);""", 4, P=P, V=N, M=marks, F=photo)
     flat = lambda metres, turn=0.0: g.code(f'float2 p = P.xy / {metres}; return float2(p.x * {math.cos(turn)} - p.y * {math.sin(turn)}, p.x * {math.sin(turn)} + p.y * {math.cos(turn)});', 2, P=P)
     pins = dict(C='C', N='N', R='R')
     grab = lambda label, name, uv: [(g.tex(f'{label}{k}', f'g_{name}_{k}', uv, k), 'RGB') for k in 'CNR']
@@ -162,7 +169,7 @@ return float4(rock, path, max(shore, smoothstep(0.45, 0.9, M.x)), snow);""", 4, 
     second = grab('Turfy', 'grass_path_2', flat(4.3, 1.1))
     turf = [g.code('return lerp(A, B, S);', 3, A=a, B=b, S=g.code(noise + 'return smoothstep(0.35, 0.65, n.f(P.xy / 5.3 + 3.0));', 1, P=P)) for a, b in zip(turf, second)]
     snow = grab('Snow', 'snow_02', flat(5.0))
-    colour = g.code(noise + height + """
+    colour = g.code(lake + height + """
 float near = saturate(1.0 - D / 14000.0), close = smoothstep(90000.0, 25000.0, D);
 float a = n.f(P.xy / 63.0), b = n.f(P.xy / 240.0 + 9.0), c = n.f(P.xy / 7.0);
 // Grass: the photograph's own hue, made a little greener, with blades and earth showing up close
@@ -190,15 +197,22 @@ stone = lerp(stone, g0 * 0.8, smoothstep(0.55, 0.85, V.z + (patchy - 0.5) * 0.4)
 float3 o = lerp(ground, stone, K.x);
 o = lerp(o, E * float3(0.82, 0.86, 0.86), K.y);
 o = lerp(o, S * lerp(float3(0.75, 0.75, 0.72), float3(1.15, 1.12, 1.05), a), K.z);
-o *= lerp(0.42, 1.0, smoothstep(-0.15, 0.45, up));
-return lerp(o, SN * 2.0, K.w);""", 3, P=P, V=N, D=far, M=marks, K=kinds, F=photo, T=turf[0], L=litter[0], Q=moss[0], E=path[0], S=pebble[0], CR=crag[0], CF=face[0], SN=snow[0])
-    normal = g.code("""float near = saturate(1.0 - D / 16000.0);
+float t = n.tide(P.xy, T2), low = t - up;
+// Wet stone is darker, and stays so for a while after each wave
+o *= lerp(0.40, 1.0, smoothstep(0.02, 0.22, up - 0.05 + (n.f(P.xy / 0.9) - 0.5) * 0.10));
+// Farther down, silt covers the stones
+o = lerp(o, float3(0.105, 0.100, 0.080) * (0.8 + 0.4 * a), smoothstep(1.2, 4.5, low + (b - 0.5) * 1.5));
+// Sunlight dances on the lake bed, and fades with depth
+if (low > 0.0 && low < 14.0) { float2 q = P.xy + float2(0.3, 0.2) * low; float c = n.net(q * 1.55, T2 * 0.75) + 0.6 * n.net(q * 0.72 + 3.0, T2 * 0.55);
+  o *= 1.0 + (c * 3.2 - 0.25) * smoothstep(0.03, 0.5, low) * exp(-low * 0.34) * saturate(1.3 - D / 7000.0); }
+return lerp(o, SN * 2.0, K.w);""", 3, T2=g.node('Time'), P=P, V=N, D=far, M=marks, K=kinds, F=photo, T=turf[0], L=litter[0], Q=moss[0], E=path[0], S=pebble[0], CR=crag[0], CF=face[0], SN=snow[0])
+    normal = g.code(height + """ float near = saturate(1.0 - D / 16000.0) * smoothstep(-4.0, -1.0, up);
 float3 t = lerp(T, normalize(L + Q), smoothstep(0.25, 0.6, M.z)); t = lerp(lerp(t, E, K.y), S, K.z);
 float3 a = normalize(V + float3(t.xy * 1.1 * near, 0));
 float3 v = abs(V); float2 q = CR.xy * 1.2 * saturate(1.0 - D / 40000.0) + CF.yx * float2(1.1, -1.1) * saturate(1.0 - D / 200000.0);
 float3 b = v.z > 0.75 ? normalize(V + float3(q, 0)) : normalize(V + (v.x > v.y ? float3(0, q.x, -q.y) : float3(q.x, 0, -q.y)));
-return normalize(lerp(lerp(a, b, K.x), V, K.w * 0.8));""", 3, V=N, D=far, K=kinds, M=marks, T=turf[1], L=litter[1], Q=moss[1], E=path[1], S=pebble[1], CR=crag[1], CF=face[1])
-    rough = g.code(height + ' float r = lerp(lerp(lerp(0.94, 0.80, K.x), E.g, K.y), S.g, K.z); r = lerp(r, 0.62, K.w); return clamp(r * lerp(0.35, 1.0, smoothstep(0.0, 0.5, up)), 0.2, 1);', 1, P=P, K=kinds, E=path[2], S=pebble[2])
+return normalize(lerp(lerp(a, b, K.x), V, K.w * 0.8));""", 3, P=P, V=N, D=far, K=kinds, M=marks, T=turf[1], L=litter[1], Q=moss[1], E=path[1], S=pebble[1], CR=crag[1], CF=face[1])
+    rough = g.code(height + ' float r = lerp(lerp(lerp(0.94, 0.80, K.x), E.g, K.y), S.g, K.z); r = lerp(r, 0.62, K.w); return clamp(r * lerp(0.28, 1.15, max(smoothstep(0.02, 0.24, up), smoothstep(-0.05, -0.35, up))), 0.16, 1);', 1, P=P, K=kinds, E=path[2], S=pebble[2])
     ao = g.code('float g = lerp(T.r, L.r, M.z); return lerp(lerp(g, C.r * lerp(0.6, 1.0, B.r), K.x), E.r, K.y);', 1, T=turf[2], L=litter[2], C=crag[2], B=face[2], E=path[2], K=kinds, M=marks)
     g.out(BASE_COLOR=colour, NORMAL=normal, ROUGHNESS=rough, AMBIENT_OCCLUSION=ao, SPECULAR=g.node('Constant', r=0.32))
     g.done(tangent_space_normal=False, used_with_nanite=True)
@@ -219,15 +233,54 @@ for (int i = 0; i < 26; i++) {
   d += w * cos(dot(p + bend, w) * k + T * sqrt(9.8 * k) + i * 2.1) * 0.0135 * keep * (i < 4 ? 0.8 : gust);
 }
 return normalize(float3(-d, 1.0));''', 3, P=P, T=t, D=far)
-    foam = g.code(noise + '''float a = n.f(P.xy / 1.3 + T * 0.10), b = n.f(P.xy / 7.0 - T * 0.05), c = n.f(P.xy / 0.35 - T * 0.12);
-float wave = 0.5 + 0.5 * sin(H * 3.1 + T * 0.85 + b * 5.0);
-float edge = smoothstep(0.30, 0.0, H) * smoothstep(0.45, 0.9, wave * 0.65 + a * 0.55);
-return saturate(edge * (0.3 + c * 0.8)) * 0.5;''', 1, P=P, T=t, H=deep)
+    foam = g.code(lake + '''if (H > 1.6 || D > 60000.0) return 0;
+float t = n.tide(P.xy, T), low = H + t;                      // water standing here now
+float2 drift = float2(n.v(P.xy / 3.1 + T * 0.07), n.v(P.xy / 3.1 + 40.0 - T * 0.06)) * 0.9;
+float big = n.lace(P.xy / 0.34 + drift), small = n.lace(P.xy / 0.13 + drift * 2.3), patchy = n.f(P.xy / 2.7 + T * 0.03);
+float torn = n.f(P.xy * 2.3 + 11.0), web = max(smoothstep(0.02 + 0.13 * torn, 0.0, big), 0.75 * smoothstep(0.17 * torn, 0.0, small) * smoothstep(0.35, 0.65, patchy)) * smoothstep(0.25, 0.55, torn + 0.15);
+// A bright thread where the water ends, and older foam it has left behind
+float edge = smoothstep(0.034, 0.004, low) * smoothstep(0.30, 0.62, patchy * 0.6 + torn * 0.45) * 0.8;
+float roll = 0.5 + 0.5 * sin(H * 16.0 + T * 0.85 + n.v(P.xy / 43.0) * 10.0);
+float left = web * smoothstep(0.42, 0.04, low) * smoothstep(0.42, 0.72, patchy * 0.7 + roll * 0.4);
+return saturate(edge + left * 0.75) * smoothstep(60000.0, 15000.0, D);''', 1, P=P, T=t, H=deep, D=far)
     # Waves too small to see from afar still scatter the light
-    rough = g.code('return lerp(lerp(0.035, 0.20, saturate(pow(D / 900000.0, 0.5))), 0.6, F);', 1, D=far, F=foam)
-    g.node('SingleLayerWaterMaterialOutput', {'ScatteringCoefficients': g.vector('Scatter', (0.000018, 0.000095, 0.000150)), 'AbsorptionCoefficients': g.vector('Absorb', (0.0034, 0.00058, 0.00034))})
-    g.out(BASE_COLOR=g.node('Constant3Vector', constant=unreal.LinearColor(0.75, 0.80, 0.82, 1)), ROUGHNESS=rough, SPECULAR=g.node('Constant', r=0.255), NORMAL=normal, OPACITY=foam)
+    rough = g.code('return lerp(lerp(0.025, 0.17, saturate(pow(D / 900000.0, 0.5))), 0.6, F);', 1, D=far, F=foam)
+    g.node('SingleLayerWaterMaterialOutput', {'ScatteringCoefficients': g.vector('Scatter', (0.000009, 0.000044, 0.000056)), 'AbsorptionCoefficients': g.vector('Absorb', (0.0036, 0.00086, 0.00064))})
+    g.out(BASE_COLOR=g.node('Constant3Vector', constant=unreal.LinearColor(0.75, 0.80, 0.82, 1)), ROUGHNESS=rough, SPECULAR=g.node('Constant', r=0.255), NORMAL=normal, OPACITY=foam,
+          WORLD_POSITION_OFFSET=g.code(lake + 'return float3(0, 0, n.tide(LWCToFloat(W).xy * 0.01, T) * 100.0);', 3, W=g.node('WorldPosition', world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS), T=t))
     g.done(shading_model=unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER, tangent_space_normal=False)
+
+    # What the eye sees with the head under water: it dims and turns green with distance, shafts of sun lean down through it,
+    # and the surface is a bright round window with a mirror all about it
+    g = Graph('M_Under')
+    seen = lambda k: g.node('SceneTexture', scene_texture_id=getattr(unreal.SceneTextureId, k))
+    under = g.code(lake + '''float3 cam = LWCToFloat(C), v = normalize(LWCToFloat(W) - cam); cam *= 0.01;
+float still = ''' + str(sea) + ''' - dot(cam.xy, cam.xy) / 12742000.0, t = n.tide(cam.xy, T);
+float4 dry = SceneTextureLookup(ViewportUVToSceneTextureUV(U, 14), 14, false);
+// The waterline crosses the picture where the glass itself dips under
+if (cam.z + v.z * 0.10 > still + t) return dry.rgb;
+float low = max(still + t - cam.z, 0.02), z = SceneTextureLookup(ViewportUVToSceneTextureUV(U, 1), 1, false).r * 0.01;
+float d = min(z / max(dot(v, LWCToFloat(F)), 0.05), 5000.0), top = v.z > 0.002 ? low / v.z : 1e6;
+float2 bend = float2(n.v(U * 7.0 + T * 0.35), n.v(U * 7.0 + 30.0 - T * 0.31)) - 0.5;
+float3 deep = float3(0.020, 0.105, 0.118) * exp(-low * 0.055) * 1.45;
+float3 c; float far = min(d, top);
+if (d > top) {
+  float2 s = cam.xy + v.xy * top; float2 e = float2(0.12, 0); float soft = 1.0 / (1.0 + top * 0.05);
+  #define LIFT(q) (n.f((q) / 1.9 + T * 0.23) * 0.20 + n.f((q) / 0.55 - T * 0.31) * 0.055)
+  float2 tilt = float2(LIFT(s + e.xy) - LIFT(s - e.xy), LIFT(s + e.yx) - LIFT(s - e.yx)) / 0.24 * soft;
+  float3 up = normalize(float3(-tilt, 1)); float cosi = saturate(dot(v, up)), k = 1.0 - 1.7769 * (1.0 - cosi * cosi);
+  float shine = saturate(0.02 + 0.98 * pow(1.0 - sqrt(saturate(k)), 3.0));
+  float3 sky = SceneTextureLookup(ViewportUVToSceneTextureUV(clamp(U + tilt * float2(0.10, -0.10), 0.002, 0.998), 14), 14, false).rgb;
+  float3 back = deep * (1.15 + 1.3 * saturate(tilt.x * 1.5 + 0.2)) + float3(0.02, 0.05, 0.045) * pow(n.net(s * 0.9, T), 2);
+  c = lerp(sky, back, shine);
+} else c = SceneTextureLookup(ViewportUVToSceneTextureUV(clamp(U + bend * 0.006 * saturate(d * 0.3), 0.002, 0.998), 14), 14, false).rgb;
+c = c * exp(-float3(0.30, 0.075, 0.062) * far) + deep * (1.0 - exp(-far * 0.085));
+// Shafts of light: how brightly the surface shone above each point along the way
+float2 lean = float2(-0.08, 0.63); float3 ray = 0; float step_ = min(far, 26.0) / 14.0, j = frac(52.98 * frac(dot(floor(U * 1400.0), float2(0.0671, 0.00584))) + T * 7.3);
+for (int i = 0; i < 14; i++) { float a = (i + j) * step_; float3 q = cam + v * a; float h_ = max(still - q.z, 0); float b = n.net((q.xy + lean * h_) * 0.55, T * 0.6); ray += b * exp(-a * 0.10 - h_ * 0.05); }
+return c + ray * step_ * float3(0.030, 0.085, 0.080) * 0.55;''', 3, C=g.node('CameraPositionWS'), W=g.node('WorldPosition'), F=g.code('return View.ViewForward;', 3), U=(g.node('ScreenPosition'), 'ViewportUV'), T=g.node('Time'), A=(seen('PPI_POST_PROCESS_INPUT0'), 'Color'), B=(seen('PPI_SCENE_DEPTH'), 'Color'))
+    g.out(EMISSIVE_COLOR=under)
+    g.done(material_domain=unreal.MaterialDomain.MD_POST_PROCESS, blendable_location=unreal.BlendableLocation.BL_SCENE_COLOR_BEFORE_DOF)
 
     # Leaves, blades and petals. The first coordinates hold a random number and the sway, the second the depth in the crown
     g = Graph('M_Foliage')
@@ -310,19 +363,67 @@ return lerp(C, l * float3(1.3, 1.1, 0.5), S) * t * lerp(0.80, 1.18, q);""", 3, C
 float q = V.y * 40.0, u = U.x + (n.v(float2(d / 23.0, q)) - 0.5) * 0.10 * V.x;
 float s = n.f(float2(u * 9.0 + q, (tf - T) * 1.1)) * 0.55 + n.f(float2(u * 26.0 - q, (tf - T) * 2.3)) * 0.35 + n.f(float2(u * 70.0 + q, (tf - T) * 5.0)) * 0.22;
 float side = smoothstep(0.0, 0.22, U.x) * smoothstep(1.0, 0.78, U.x);
-return saturate((s - lerp(0.30, 0.52, saturate(V.x * 1.1)) ) * 3.2) * side * smoothstep(1.0, 0.86, V.x) * lerp(1.0, 0.62, frac(V.y * 3.0 + 0.8));""", 1, U=a, V=b, T=t)
-    g.out(BASE_COLOR=g.code('return lerp(float3(0.62, 0.70, 0.74), float3(0.93, 0.95, 0.96), A);', 3, A=veil), OPACITY=g.code('return A * 0.88;', 1, A=veil), ROUGHNESS=g.node('Constant', r=0.75), SPECULAR=g.node('Constant', r=0.1), NORMAL=g.node('Constant3Vector', constant=unreal.LinearColor(0, 0, 1, 1)))
+return step(""" + str(SEA) + """, LWCToFloat(Z).z) * saturate((s - lerp(0.36, 0.70, saturate(V.x * 1.9)) ) * 3.2) * side * smoothstep(1.0, 0.70, V.x) * lerp(1.0, 0.62, frac(V.y * 3.0 + 0.8));""", 1, Z=g.node('CameraPositionWS'), U=a, V=b, T=t)
+    g.out(BASE_COLOR=g.code('return lerp(float3(0.62, 0.70, 0.74), float3(0.93, 0.95, 0.96), A);', 3, A=veil), OPACITY=g.code('return A * 0.42;', 1, A=veil), ROUGHNESS=g.node('Constant', r=0.75), SPECULAR=g.node('Constant', r=0.1), NORMAL=g.node('Constant3Vector', constant=unreal.LinearColor(0, 0, 1, 1)))
+    g.done(blend_mode=unreal.BlendMode.BLEND_TRANSLUCENT, two_sided=True, translucency_lighting_mode=unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
+
+    # Comets of white water. Every card holds one parcel of water for a beat and hands it down to the next card
+    uv = lambda k: g.node('TextureCoordinate', coordinate_index=k)
+    g = Graph('M_Plume')
+    a, b, c, e, t = uv(0), uv(1), uv(2), uv(3), g.node('Time')
+    beat = 'float at = T / 0.42 + B.x * 17.0, part = frac(at), who = floor(at) - B.y; '
+    veil = g.code(noise + beat + """float r1 = frac(sin(who * 12.99 + B.x * 78.2) * 4375.5), r2 = frac(sin(who * 39.35 + B.x * 11.1) * 2437.1);
+float2 p = float2(A.x - 0.5, A.y); float deep = E.y, dry = step(""" + str(SEA) + """, LWCToFloat(Z).z);
+// A ragged head with a long tail that streams up behind it
+float tear = n.f(float2(p.x * 5.0 + r1 * 40.0, p.y * 1.7 + r2 * 40.0)) * 0.62 + n.f(float2(p.x * 17.0 + r2 * 40.0, p.y * 3.6 + r1 * 40.0)) * 0.42;
+float side = smoothstep(0.5, 0.12, abs(p.x) * lerp(1.0, 1.35, p.y));
+float along = smoothstep(0.0, 0.16, p.y) * smoothstep(1.0, 0.35, p.y);
+// Water goes over the lip in pulses, and each keeps its shape all the way down
+float pulse = n.f(float2(B.x * 5.0, (at - B.y) * 0.17)) * 0.65 + n.f(float2(B.x * 13.0, (at - B.y) * 0.41 + 20.0)) * 0.45;
+float full = smoothstep(lerp(0.30, 0.42, deep), lerp(0.62, 0.74, deep), pulse);
+float s = saturate((tear * (0.55 + 0.75 * side * along) - lerp(0.32, 0.39, deep) - r1 * 0.14) * 3.6);
+return dry * s * side * along * lerp(0.03, 0.46, full) * lerp(0.35, 1.0, r2) * (1.0 - 0.65 * pow(abs(B.x * 2.0 - 1.0), 2.0)) * smoothstep(0.0, 0.02, deep);""", 1, Z=g.node('CameraPositionWS'), A=a, B=b, E=e, T=t)
+    g.out(EMISSIVE_COLOR=g.code('return S * 0.22;', 3, S=g.node('SkyLightEnvMapSample', {'Direction': g.node('Constant3Vector', constant=unreal.LinearColor(0.2, 0.3, 0.93, 1)), 'Roughness': g.node('Constant', r=1.0)})), BASE_COLOR=g.node('Constant3Vector', constant=unreal.LinearColor(0.92, 0.94, 0.95, 1)), OPACITY=g.code('return A * F;', 1, A=veil, F=g.node('DepthFade', fade_distance_default=120.0)), ROUGHNESS=g.node('Constant', r=0.8), SPECULAR=g.node('Constant', r=0.1),
+          WORLD_POSITION_OFFSET=g.code(beat + 'return float3(C.x, -C.y, E.x) * part * 100.0;', 3, B=b, C=c, E=e, T=t))
+    g.done(blend_mode=unreal.BlendMode.BLEND_TRANSLUCENT, two_sided=True, translucency_lighting_mode=unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
+
+    # Mist: each puff is born at the foot of the fall, swells, drifts and thins away, and always faces you
+    g = Graph('M_Mist')
+    a, b, c, e, t = uv(0), uv(1), uv(2), uv(3), g.node('Time')
+    age = 'float life = frac(T / B.y + B.x), who = floor(T / B.y + B.x) + B.x * 57.0; '
+    puff = g.code(noise + age + """float2 p = A - 0.5; float turn = who * 2.4 + life * (frac(who * 0.37) - 0.5) * 1.6; p = float2(p.x * cos(turn) - p.y * sin(turn), p.x * sin(turn) + p.y * cos(turn));
+float body = n.f(p * 3.2 + frac(who * 0.731) * 60.0 + life * 0.5) * 0.7 + n.f(p * 8.0 + frac(who * 0.317) * 60.0 - life * 0.8) * 0.3;
+float round_ = smoothstep(0.5, 0.05, length(p));
+return step(""" + str(SEA) + """, LWCToFloat(Z).z) * saturate((body - 0.30) * 1.9) * round_ * smoothstep(0.0, 0.12, life) * pow(1.0 - life, 1.4) * smoothstep(250.0, 1400.0, D) * 0.50;""", 1, A=a, B=b, T=t, D=g.node('PixelDepth'), Z=g.node('CameraPositionWS'))
+    g.out(EMISSIVE_COLOR=g.code('return S * 0.22;', 3, S=g.node('SkyLightEnvMapSample', {'Direction': g.node('Constant3Vector', constant=unreal.LinearColor(0.2, 0.3, 0.93, 1)), 'Roughness': g.node('Constant', r=1.0)})), BASE_COLOR=g.node('Constant3Vector', constant=unreal.LinearColor(0.80, 0.95, 0.97, 1)), OPACITY=g.code('return A * F;', 1, A=puff, F=g.node('DepthFade', fade_distance_default=500.0)), ROUGHNESS=g.node('Constant', r=1.0), SPECULAR=g.node('Constant', r=0.0),
+          WORLD_POSITION_OFFSET=g.code(age + """float2 k = A - 0.5; float size = E.y * (0.35 + 0.95 * sqrt(life));
+float3 right = ResolvedView.ViewRight, up = ResolvedView.ViewUp;
+float3 go = float3(C.x, -C.y, E.x) * life * B.y * float3(1, 1, 0.8);
+return (go + (right * k.x + up * k.y) * size - float3(k.x, 0, k.y)) * 100.0;""", 3, A=a, B=b, C=c, E=e, T=t))
     g.done(blend_mode=unreal.BlendMode.BLEND_TRANSLUCENT, two_sided=True, translucency_lighting_mode=unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_NON_DIRECTIONAL)
 
-    # Mountain streams: clear and green over stones where they lie flat, white where they tumble
+    # Mountain streams: clear over their stones where they rest, white where they tumble.
+    # The first coordinates: across, and seconds under way; the second: how steep, and how churned; the third: half the width, and the speed
     g = Graph('M_Brook')
-    a, b, t = g.node('TextureCoordinate'), g.node('TextureCoordinate', coordinate_index=1), g.node('Time')
-    foam = g.code(noise + """float v = U.y - T * lerp(1.6, 4.5, V.x); float s = n.f(float2(U.x * 5.0 + n.v(U.yx * float2(0.5, 3.0)) , v * 0.55)) * 0.6 + n.f(float2(U.x * 14.0, v * 1.4)) * 0.5;
-return saturate((s - lerp(0.72, 0.30, saturate(V.x * 2.2))) * 3.5);""", 1, U=a, V=b, T=t)
-    edge = g.code('return smoothstep(0.0, 0.16, U.x) * smoothstep(1.0, 0.84, U.x);', 1, U=a)
-    g.out(BASE_COLOR=g.code('return lerp(float3(0.030, 0.050, 0.042), float3(0.85, 0.89, 0.90), F);', 3, F=foam), OPACITY=g.code('return E * lerp(0.62, 0.95, F);', 1, E=edge, F=foam), ROUGHNESS=g.code('return lerp(0.08, 0.7, F);', 1, F=foam),
-          NORMAL=g.code(noise + 'float v = U.y - T * 1.8; float2 p = float2(U.x * 6.0, v * 0.8); float e = 0.15; float h = n.f(p); return normalize(float3((h - n.f(p + float2(e, 0))) * 1.6, (h - n.f(p + float2(0, e))) * 1.6, 1.0));', 3, U=a, T=t))
-    g.done(blend_mode=unreal.BlendMode.BLEND_TRANSLUCENT, translucency_lighting_mode=unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
+    a, b, c, t = uv(0), uv(1), uv(2), g.node('Time')
+    flow = 'float2 p = float2((U.x - 0.5) * W.x * 2.0, U.y - T); float x = abs(U.x - 0.5) * 2.0; '
+    foam = g.code(lake + flow + """float wild = saturate(V.x * 1.5 + V.y);
+float big = n.f(float2(p.x * 1.1 + n.v(p * float2(0.4, 0.6)) * 1.6, p.y * 1.3)), fine = n.f(float2(p.x * 4.5, p.y * 3.6)), dash = n.f(float2(p.x * 9.0, p.y * 1.5 + 7.0));
+float s = big * 0.55 + fine * 0.35 + dash * 0.20;
+float grain = n.f(float2(p.x * 13.0, p.y * 9.0)), grit = n.v(float2(p.x * 41.0, p.y * 27.0));
+float web = smoothstep(0.16 * fine, 0.0, n.lace(float2(p.x * 1.9, p.y * 1.5))) * smoothstep(0.05, 0.4, wild) * smoothstep(0.4, 0.7, big) * 0.6;
+float a = saturate((s - lerp(0.88, 0.36, wild)) * 2.6);
+// Foam is made of drops: it breaks up at its edges instead of fading
+a = saturate(a * 1.7 - (1.0 - grain) * 0.75 - (1.0 - grit) * 0.25 + a * a * 0.55);
+return saturate(max(a, web * grain * 1.6)) * 0.92;""", 1, U=a, V=b, W=c, T=t)
+    g.node('SingleLayerWaterMaterialOutput', {'ScatteringCoefficients': g.vector('Scatter', (0.00006, 0.00016, 0.00015)), 'AbsorptionCoefficients': g.vector('Absorb', (0.0050, 0.0016, 0.0013))})
+    g.out(BASE_COLOR=g.node('Constant3Vector', constant=unreal.LinearColor(0.86, 0.90, 0.91, 1)), OPACITY=foam, ROUGHNESS=g.code('return lerp(0.05, 0.65, F);', 1, F=foam), SPECULAR=g.node('Constant', r=0.255),
+          NORMAL=g.code(noise + flow + """float wild = saturate(V.x * 1.5 + V.y), e = 0.06;
+#define LIFT(q) (n.f((q) * float2(1.3, 1.1)) + 0.45 * n.f((q) * float2(4.1, 2.9) + 9.0))
+float h0 = LIFT(p); float2 k = float2(h0 - LIFT(p + float2(e, 0)), h0 - LIFT(p + float2(0, e))) / e;
+return normalize(float3(k * lerp(0.07, 0.42, wild), 1.0));""", 3, U=a, V=b, W=c, T=t))
+    g.out(OPACITY_MASK=g.code(noise + flow + 'float2 q = float2(U.x * W.x * 2.0, U.y * W.y); return 1.0 - smoothstep(0.55, 1.0, x + (n.f(q * 0.9) - 0.5) * 0.5 + (n.f(q * 4.0) - 0.5) * 0.16);', 1, U=a, W=c, T=t))
+    g.done(blend_mode=unreal.BlendMode.BLEND_MASKED, opacity_mask_clip_value=0.4, shading_model=unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER, two_sided=False)
 
     g = Graph('M_Bird')
     a = g.node('TextureCoordinate')
@@ -407,26 +508,15 @@ def outside_world(spawn):
             ghost(c)
         if name.startswith(('Fall_', 'Brook_')):
             c.set_cast_shadow(False)
+            # The mist drifts well beyond the points it is born at
+            c.set_editor_property('bounds_scale', 2.0)
             c.set_editor_property('visible_in_ray_tracing', False)
-    # A floor beneath the waves, just deep enough to swim
-    b = spawn(unreal.StaticMeshActor, 'SwimFloor', (0, 0, SEA - 135 - 500))
-    b.static_mesh_component.set_static_mesh(lib.load_asset('/Engine/BasicShapes/Cube'))
-    b.set_actor_scale3d(unreal.Vector(26000, 26000, 10))
-    b.static_mesh_component.set_visibility(False)
-    b.static_mesh_component.set_editor_property('visible_in_ray_tracing', False)
-    b.static_mesh_component.set_cast_shadow(False)
-
-    # Spray hangs where each fall lands
-    for f in json.loads((ART / 'world' / 'places.json').read_text())['found']:
-        (x, y, z), high = f['foot'], f['top'][2] - f['foot'][2]
-        for k, (up, size, thick) in enumerate(((0.02, 0.16, 1.1), (0.16, 0.22, 0.35))):
-            a = spawn(unreal.LocalFogVolume, f"Spray_{f['name']}_{k}", (x * 100, -y * 100, (z + high * up) * 100))
-            a.set_folder_path('Land')
-            r = min(high * size, 95) / 5
-            a.set_actor_scale3d(unreal.Vector(r, r, r * 1.2))
-            c = a.get_component_by_class(unreal.LocalFogVolumeComponent)
-            for p, v in dict(radial_fog_extinction=thick, height_fog_extinction=0.0, fog_phase_g=0.25, fog_albedo=unreal.LinearColor(0.95, 0.97, 1.0, 1)).items():
-                c.set_editor_property(p, v)
+    # Below the surface the view is water
+    pp = spawn(unreal.PostProcessVolume, 'Under', (0, 0, SEA - 34950))
+    pp.set_actor_scale3d(unreal.Vector(15000, 15000, 350))
+    pp.set_editor_property('priority', 3.0)
+    pp.set_editor_property('blend_radius', 0.0)
+    pp.add_or_update_blendable(lib.load_asset('/Game/Materials/M_Under'), 1.0)
 
     sub, get = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem), unreal.SubobjectDataBlueprintFunctionLibrary
     kit = {}
@@ -439,7 +529,7 @@ def outside_world(spawn):
         return unreal.Vector(i['at'][0] * 100, -i['at'][1] * 100, i['at'][2] * 100), unreal.Rotator(pitch=i['pitch'], yaw=-i['yaw'], roll=-i['roll']), unreal.Vector(*i['scale'])
     for name, copies in kit.items():
         m = mesh(name, 'Plants' if name in garden else 'Lands')
-        if len(copies) > 6:
+        if len(copies) > 6 and name != 'Boat':
             holder = spawn(unreal.Actor, name)
             holder.set_folder_path('Lands')
             root = sub.k2_gather_subobject_data_for_instance(holder)[0]
@@ -455,7 +545,7 @@ def outside_world(spawn):
             continue
         for k, i in enumerate(copies):
             at, rot, size = frame(i)
-            a = spawn(unreal.StaticMeshActor, f'{name}_{k}' if len(copies) > 1 else name, at.to_tuple())
+            a = spawn(lib.load_asset('/Game/Visitor/BP_Boat').generated_class() if name == 'Boat' else unreal.StaticMeshActor, f'{name}_{k}' if len(copies) > 1 else name, at.to_tuple())
             a.set_folder_path('Lands')
             a.set_actor_rotation(rot, False)
             a.set_actor_scale3d(size)

@@ -99,7 +99,7 @@ class Graph:
             left = mel.get_num_material_expressions(self.m)
             if left:
                 say(f'{name}: {left} nodes would not go')
-            if left and name in ('M_Water', 'M_Sea'):
+            if left and name in ('M_Water', 'M_Sea', 'M_Brook'):
                 # Water's own output node cannot be removed, so start again
                 lib.delete_asset(path)
         if not lib.does_asset_exist(path):
@@ -468,7 +468,8 @@ def visitor():
   (bind aside {axis(['D'], ['A'])})
   (bind here (Transformation|GetActorLocation :self self))
   (bind out (> (Math|Vector|VectorLengthXY here) 1500.0))
-  (bind wet (< (.z here) -1570.0))
+  (bind low (- -1600.0 (.z here)))
+  (bind wet (> low -30.0))
   (bind fast {held('LeftShift', 'RightShift')})
   (bind legs (Variables|Character|GetCharacterMovement))
   (bind now (Utilities|Time|GetGameTimeinSeconds))
@@ -481,19 +482,34 @@ def visitor():
         (Components|Movement|StopMovementImmediately :self legs)
         (Pawn|Components|CharacterMovement|SetMovementMode :self legs :NewMovementMode "MOVE_Falling"))))
   (bind flying (> (Variables|Default|GetWings) 0.5))
+  (if (and (and (not flying) (> low 45.0)) (< (Variables|Default|GetSwim) 0.5))
+    (Variables|Default|SetSwim 1.0)
+    (Pawn|Components|CharacterMovement|SetMovementMode :self legs :NewMovementMode "MOVE_Flying")
+    (elif (and (> (Variables|Default|GetSwim) 0.5) (or flying (< low 28.0)))
+      (Variables|Default|SetSwim 0.0)
+      (if (not flying)
+        (Pawn|Components|CharacterMovement|SetMovementMode :self legs :NewMovementMode "MOVE_Falling"))))
+  (bind swimming (> (Variables|Default|GetSwim) 0.5))
   (Class|CharacterMovementComponent|SetMaxWalkSpeed :self legs :MaxWalkSpeed (select wet 170.0 (select fast (select out 760.0 440.0) 210.0)))
-  (bind heading (Math|Rotator|MakeRotator :Roll 0.0 :Pitch (select flying pitch 0.0) :Yaw yaw))
+  (bind dive (and swimming (or (> low 110.0) (< pitch -22.0))))
+  (bind heading (Math|Rotator|MakeRotator :Roll 0.0 :Pitch (select (or flying dive) pitch 0.0) :Yaw yaw))
   (bind way (+ (* (Math|Vector|GetForwardVector heading) ahead) (* (Math|Vector|GetRightVector heading) aside)))
   (bind rise (- (select (Game|Player|IsInputKeyDown :self pc :Key "SpaceBar") 1.0 0.0) (select (Game|Player|IsInputKeyDown :self pc :Key "LeftControl") 1.0 0.0)))
-  (bind cruise (select out (select fast 22000.0 4500.0) 400.0))
-  (bind push (+ (* (Math|Vector|Normalize way) (* cruise {times('Glide')})) (Math|Vector|MakeVector 0.0 0.0 (* rise (* cruise {times('Lift')})))))
+  (bind cruise (select swimming (select fast 430.0 200.0) (select (> low 60.0) (select fast 2600.0 900.0) (select out (select fast 22000.0 4500.0) 400.0))))
+  (bind float (select (and swimming (and (< low 110.0) (not (and dive {held('W', 'Up')})))) (Math|Float|Clamp(Float) (/ (- low 43.0) 60.0) -1.0 1.0) 0.0))
+  (bind near (Math|Float|Clamp(Float) (/ (- low 45.0) 90.0) 0.0 1.0))
+  (bind lift (Math|Float|Max(Float) (select (< rise 0.0) rise (+ (* rise (select swimming near 1.0)) float)) (select (> low 4600.0) 0.0 -1.0)))
+  (bind push (+ (* (Math|Vector|Normalize way) (* cruise (select swimming 1.0 {times('Glide')}))) (Math|Vector|MakeVector 0.0 0.0 (* lift (* cruise (select swimming 1.0 {times('Lift')}))))))
   (bind pace (Math|Vector|VectorLength push))
   (Class|CharacterMovementComponent|SetMaxFlySpeed :self legs :MaxFlySpeed (Math|Float|Max(Float) pace 50.0))
-  (Class|CharacterMovementComponent|SetMaxAcceleration :self legs :MaxAcceleration (select flying (+ 9000.0 (* 1.5 pace)) 1500.0))
-  (Class|CharacterMovementComponent|SetBrakingDecelerationFlying :self legs :BrakingDecelerationFlying (+ 9000.0 (* 2.0 (Math|Vector|VectorLength (Transformation|GetVelocity :self self)))))
-  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|Normalize (select flying push way)) :ScaleValue 1.0)
-  (if (and {hit('SpaceBar')} (not flying))
+  (Class|CharacterMovementComponent|SetMaxAcceleration :self legs :MaxAcceleration (select flying (+ 9000.0 (* 1.5 pace)) (select swimming 700.0 1500.0)))
+  (Class|CharacterMovementComponent|SetBrakingDecelerationFlying :self legs :BrakingDecelerationFlying (+ (select swimming 260.0 9000.0) (* 2.0 (Math|Vector|VectorLength (Transformation|GetVelocity :self self)))))
+  (Pawn|Input|AddMovementInput :WorldDirection (Math|Vector|Normalize (select (or flying swimming) push way)) :ScaleValue 1.0)
+  (if (and {hit('SpaceBar')} (not (or flying swimming)))
     (Character|Jump))
+  (if (and {hit('SpaceBar')} (and swimming (< low 62.0)))
+    (Pawn|Components|CharacterMovement|SetMovementMode :self legs :NewMovementMode "MOVE_Falling")
+    (Character|LaunchCharacter :LaunchVelocity (Math|Vector|MakeVector 0.0 0.0 560.0) :bXYOverride false :bZOverride true))
   (if shown
     (if (or {hit('Escape')} (and {hit('LeftMouseButton')} (< (Variables|Default|GetOnPanel) 0.5)))
       (Class|PlayerController|SetShowMouseCursor :self pc :bShowMouseCursor false)
@@ -501,7 +517,7 @@ def visitor():
     (elif {hit('Escape')}
       (Class|PlayerController|SetShowMouseCursor :self pc :bShowMouseCursor true)
       (Input|SetInputModeGameAndUI :PlayerController pc :bHideCursorDuringCapture false))))
-''', 'SetInputModeGameAndUI', Fov=78.0, FovGoal=78.0, Wings=0.0, WingsAt=0.0, OnPanel=0.0, **{k: 0.6 for k in SETTINGS})
+''', 'SetInputModeGameAndUI', Fov=78.0, FovGoal=78.0, Wings=0.0, Swim=0.0, WingsAt=0.0, OnPanel=0.0, **{k: 0.6 for k in SETTINGS})
 
     # One line of help, which fades after a few seconds. While the pointer is out, a panel of sliders
     hud = blueprint('BP_Hint', unreal.HUD)
@@ -531,7 +547,7 @@ def visitor():
         # A small mark at 100%, and the handle
         panel += block('0.60 0.55 0.46 1.0', '(+ bx (* bw 0.6))', f'(+ py (* u {top + 27}))', '(* u 1.5)', '(* u 14.0)')
         panel += block('1.0 0.90 0.70 1.0', f'(+ bx (- (* bw t{i}) (* u 5.0)))', f'(+ py (* u {top + 24}))', '(* u 10.0)', '(* u 20.0)')
-    panel += words('"In the air:  Space up   |   Left Ctrl down   |   Shift faster   |   F to land"', 'bx', '(+ py (* u 256.0))', '(* u 0.86)', '0.75')
+    panel += words('"In air and water:  Space up   |   Left Ctrl down   |   Shift faster   |   F flies or lands"', 'bx', '(+ py (* u 256.0))', '(* u 0.86)', '0.75')
     store = '\n            '.join(f'(Class|BPSettings|Set{k} :self kept :{k} (Class|BPWalker|Get{k} :self who))' for k in SETTINGS)
     logic(hud, f"""(event EventReceiveDrawHUD (SizeX SizeY)
   (bind pc (Game|GetPlayerController 0))
@@ -575,6 +591,24 @@ def visitor():
   (bind flicker (+ (* 0.05 (Math|Trig|Sin(Radians) (* t 7.3))) (+ (* 0.04 (Math|Trig|Sin(Radians) (* t 11.9))) (* 0.05 (Math|Trig|Sin(Radians) (* t 2.1))))))
   (Rendering|Components|Light|SetIntensity :self (Variables|Light|GetPointLightComponent) :NewIntensity (* 12.5 (+ 1.0 flicker))))
 ''', 'SetIntensity')
+
+    # A boat rides the slow swell: it lifts, rolls and nods, each in its own time
+    boat = blueprint('BP_Boat', unreal.StaticMeshActor)
+    unreal.get_default_object(boat.generated_class()).static_mesh_component.set_mobility(unreal.ComponentMobility.MOVABLE)
+    wave = lambda speed, off: f'(Math|Trig|Sin(Radians) (+ (* t {speed}) (* own {off})))'
+    logic(boat, f'''(event EventBeginPlay
+  (bind at (Transformation|GetActorLocation :self self))
+  (bind turned (Transformation|GetActorRotation :self self))
+  (Variables|Default|SetRestZ (.z at))
+  (Variables|Default|SetRestYaw (.yaw turned)))
+(event EventTick (DeltaSeconds)
+  (bind at (Transformation|GetActorLocation :self self))
+  (bind t (Utilities|Time|GetGameTimeinSeconds))
+  (bind own (+ (* (.x at) 0.0017) (* (.y at) 0.0023)))
+  (bind lift (+ (Variables|Default|GetRestZ) (+ (* 3.5 {wave(0.85, 1.0)}) (* 1.6 {wave(1.55, 1.7)}))))
+  (bind tilt (Math|Rotator|MakeRotator :Roll (+ (* 2.1 {wave(1.05, 2.1)}) (* 0.8 {wave(1.9, 0.6)})) :Pitch (* 1.1 {wave(0.8, 1.3)}) :Yaw (+ (Variables|Default|GetRestYaw) (* 1.6 {wave(0.23, 0.9)}))))
+  (Transformation|SetActorLocationAndRotation :self self :NewLocation (Math|Vector|MakeVector (.x at) (.y at) lift) :NewRotation tilt))
+''', 'SetActorLocationAndRotation', RestZ=0.0, RestYaw=0.0)
 
     who = blueprint('BP_Controller', unreal.PlayerController)
     gm = blueprint('BP_GameMode', unreal.GameModeBase)

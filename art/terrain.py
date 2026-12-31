@@ -311,6 +311,8 @@ def shape():
     bed = big < SEA - 0.3
     home = big + (np.clip(bumps, -1.5, 1.5) * (1 - bed) + noise(x3, y3, 7, 41, 4) * 0.10 + noise(x3, y3, 1.9, 42, 2) * 0.035) * (1 - calm) * (1 - t3 * 0.85) * edge
     np.save(OUT / 'home.npy', home.astype(F))
+    for f in OUT.glob('*_dry.npy'):
+        f.unlink()
     np.savez(OUT / 'marks.npz', track=track, track_home=t3)
     (OUT / 'places.json').write_text(json.dumps(dict(sites=SITES, paths=paths, pillars=tops, sea=SEA, falls=[(k, *map(float, here(a, b)), w) for k, a, b, w in FALLS])))
     say(f'near: {g.min():.0f} to {g.max():.0f} m')
@@ -378,12 +380,12 @@ def tiles():
         return len(tri)
     count = sum(POOL.map(one, jobs))
     # The water: rings that widen toward the horizon, on a round Earth
-    r = np.concatenate([[0], np.geomspace(20, 170000, 420)])
-    t = np.linspace(0, 2 * np.pi, 361)
+    r = np.concatenate([[0], np.geomspace(12, 170000, 760)])
+    t = np.linspace(0, 2 * np.pi, 721)
     X, Y = np.outer(r, np.cos(t)) + 60, np.outer(r, np.sin(t)) + 200
     P = np.stack([X, Y, SEA - droop(X, Y)], -1).reshape(-1, 3)
-    q = (np.arange(len(r) - 1)[:, None] * 361 + np.arange(360)).ravel()
-    tri = np.concatenate([np.stack([q, q + 361, q + 362], 1), np.stack([q, q + 362, q + 1], 1)])
+    q = (np.arange(len(r) - 1)[:, None] * 721 + np.arange(720)).ravel()
+    tri = np.concatenate([np.stack([q, q + 721, q + 722], 1), np.stack([q, q + 722, q + 1], 1)])
     glb.write(mesh / 'Sea.glb', [('sea', P, np.tile([0, 0, 1.0], (len(P), 1)), P[:, :2] / 100, tri)])
     placed['Sea'] = (0, 0, 0)
     placed |= water(mesh)
@@ -419,17 +421,36 @@ def downhill(h, x, y, reach=9000):
     return p
 
 
-def water(mesh):
-    """The falls, as sheets of water that leap from the lip, and the streams that carry them to the lake."""
-    h = np.load(OUT / 'near.npy')
+def drop(t, limit=27.0):
+    """How far water has fallen after t seconds, held back by the air."""
+    return limit ** 2 / 9.81 * np.log(np.cosh(9.81 * t / limit))
+
+
+def leap(d):
+    """How far from the lip falling water has been carried by its own run."""
+    return 2.6 * np.sqrt(np.minimum(d, 50) / 4.9) + 0.02 * d
+
+
+def brooks():
+    """Finds each fall and its way to the lake, digs a pool where it lands, and a bed that goes down in steps, pool after pool."""
+    rng = np.random.default_rng(77)
+    # Always dig in the dry land that shape() left
+    H = {}
+    for grid in ('near', 'home'):
+        dry = OUT / f'{grid}_dry.npy'
+        if not dry.exists():
+            np.save(dry, np.load(OUT / f'{grid}.npy'))
+        H[grid] = np.load(dry)
+    h = H['near']
     n, d = GRIDS['near']
     soft = cv2.GaussianBlur(h, (0, 0), 1.2)
     info = json.loads((OUT / 'places.json').read_text())
-    placed, found, stream = {}, [], np.zeros_like(h)
+    info['found'], ways = [], {}
+    built = OUT.parent / 'lands.json'
+    homes = [(*i['at'][:2], 12.5) for i in json.loads(built.read_text()) if i['mesh'].startswith(('House', 'Windmill'))] if built.exists() else []
     for name, x, y, wide in info['falls']:
         if max(abs(x), abs(y)) > n * d / 2 - 100:
             continue
-        # Find the lip: walk down from the marked place to where the ground drops away
         # The true lip near the marked place: the highest edge with the deepest drop beside it
         g = np.arange(-90, 91, 6.0)
         gx, gy = (v.ravel() for v in np.meshgrid(g + x, g + y))
@@ -439,79 +460,233 @@ def water(mesh):
             i = int((fell - 0.5 * np.hypot(gx - x, gy - y)).argmax())
             x, y = gx[i], gy[i]
         p = downhill(soft, x, y)
-        z = sample(h, p[:, 0], p[:, 1], d)
         run = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
+        z = sample(h, p[:, 0], p[:, 1], d)
         slope = -np.gradient(z, np.maximum(run, 1e-3) + np.arange(len(run)) * 1e-6)
-        steep = np.flatnonzero(slope > 1.3)
-        if not len(steep):
-            say(f'{name}: no drop')
-            continue
-        a = max(steep[0] - 1, 0)
-        # The foot is the first place after the lip where the ground lies back for a while
-        flat = [i for i in range(a + 2, len(p) - 6) if slope[i:i + 6].max() < 0.95]
+        a = max(np.flatnonzero(slope > 1.3)[0] - 1, 0)
+        flat = [i for i in range(a + 2, len(p) - 6) if slope[i:i + 5].max() < 0.95]
         b = flat[0] if flat else len(p) - 1
-        top, foot = float(z[a]), float(z[b])
-        out = p[min(b, len(p) - 1)] - p[a]
-        out = out / max(np.hypot(*out), 1e-6)
-        found.append(dict(name=name, top=[*map(float, p[a]), top], foot=[*map(float, p[b]), foot], wide=wide))
-        side = np.array([-out[1], out[0]])
-        parts = []
-        # Three sheets, each a little farther out and looser
-        k = int((top - foot) / 2.2) + 2
-        t = np.linspace(0, 1, k)
-        zz = top + 1.0 - (top - foot + 1.0) * t
-        # Where the wall stands at each height, so the water always falls clear of it
-        fine = np.linspace(0, run[b] - run[a] + 1, 1200)
-        wx, wy = np.interp(fine, run[a:b + 1] - run[a], p[a:b + 1, 0]), np.interp(fine, run[a:b + 1] - run[a], p[a:b + 1, 1])
-        wz = np.minimum.accumulate(sample(h, wx, wy, d))
-        away = np.array([fine[min(np.searchsorted(-wz, -q), len(fine) - 1)] for q in zz])
-        away = np.maximum.accumulate(away)
-        for s in range(3):
-            u = np.linspace(-1, 1, 13)
-            w = wide * (0.55 + 0.9 * t ** 0.7) * (0.75 + 0.35 * s)
-            lead = away + 2.0 + 2.4 * s + 3.5 * np.sqrt(t)
-            c = np.stack([np.interp(lead, fine, wx), np.interp(lead, fine, wy)], 1) + out * np.clip(lead - fine[-1], 0, None)[:, None]
-            # Follow the slab's own line down, but keep moving outward where the wall is sheer
-            c = c + out * 1.5
-            bulge = (1 - u[None] ** 2) * (1.0 + 1.2 * s)
-            P = c[:, None] + side * (u[None, :, None] * w[:, None, None] / 2) + out * bulge[..., None]
-            Z = np.broadcast_to(zz[:, None], (k, 13)) - droop(P[..., 0], P[..., 1])
-            Q = np.concatenate([P, Z[..., None]], -1).reshape(-1, 3)
-            i = (np.arange(k - 1)[:, None] * 13 + np.arange(12)).ravel()
-            tri = np.concatenate([np.stack([i, i + 1, i + 14], 1), np.stack([i, i + 14, i + 13], 1)])
-            uv = np.stack(np.broadcast_arrays(u[None] * 0.5 + 0.5, (top - zz)[:, None]), -1).reshape(-1, 2)
-            uv2 = np.stack(np.broadcast_arrays(t[:, None], np.full((1, 13), s / 3 + 0.05)), -1).reshape(-1, 2)
-            parts.append(('fall', Q, np.tile([*out, 0.25], (len(Q), 1)), [uv, uv2], tri))
-        m = np.concatenate([q[1] for q in parts]).mean(0)
-        glb.write(mesh / f'Fall_{name}.glb', [(q[0], q[1] - [m[0], m[1], 0], *q[2:]) for q in parts])
-        placed[f'Fall_{name}'] = (float(m[0]), float(m[1]), 0.0)
-        # The stream below, sunk a little into its bed
-        s = p[max(b - 1, 0):]
-        if len(s) > 6:
-            zs = np.minimum.accumulate(sample(h, s[:, 0], s[:, 1], d))
-            for _ in range(8):
-                zs[1:-1] = zs[1:-1] * 0.5 + (zs[:-2] + zs[2:]) * 0.25
-            t = np.gradient(s, axis=0)
-            t /= np.maximum(np.linalg.norm(t, axis=1), 1e-6)[:, None]
-            nrm = np.stack([-t[:, 1], t[:, 0]], 1)
-            u = np.linspace(-1, 1, 7)
-            w = np.clip(wide * 0.42, 1.8, 4.5) * (1 + 0.25 * np.sin(np.arange(len(s)) * 0.7))
-            P = s[:, None] + nrm[:, None] * (u[None, :, None] * w[:, None, None])
-            Z = (zs + 0.10)[:, None] - droop(P[..., 0], P[..., 1])
-            Q = np.concatenate([P, Z[..., None]], -1).reshape(-1, 3)
-            i = (np.arange(len(s) - 1)[:, None] * 7 + np.arange(6)).ravel()
-            tri = np.concatenate([np.stack([i, i + 1, i + 8], 1), np.stack([i, i + 8, i + 7], 1)])
-            length = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(s, axis=0).T))])
-            uv = np.stack(np.broadcast_arrays(u[None] * 0.5 + 0.5, length[:, None]), -1).reshape(-1, 2)
-            fall = np.clip(-np.gradient(zs, np.maximum(length, 1e-3) + np.arange(len(s)) * 1e-6), 0, 1)
-            uv2 = np.stack(np.broadcast_arrays(fall[:, None], np.zeros((1, 7))), -1).reshape(-1, 2)
-            glb.write(mesh / f'Brook_{name}.glb', [('brook', Q - [m[0], m[1], 0], np.tile([0, 0, 1.0], (len(Q), 1)), [uv, uv2], tri)])
-            np.save(OUT / f'Brook_{name}.npy', s)
-            placed[f'Brook_{name}'] = (float(m[0]), float(m[1]), 0.0)
-        say(f'{name}: falls {top - foot:.0f} m, then a stream of {len(s) * 4} m')
-    info['found'] = found
+        top, lip = float(z[a]), p[a]
+        out = p[b] - lip
+        reach = np.hypot(*out)
+        out = out / reach
+        # The water lands where its leap or the wall's own slope takes it, and the pool lies just beyond
+        R = wide * 0.75 + 3.5
+        land = max(reach, leap(top - z[b]))
+        centre = lip + out * (land + R * 0.35)
+        level = float(sample(soft, *centre, d)) - 0.7
+        # From the pool on: a point every metre, with a little wander
+        rest = p[b:][np.hypot(*(p[b:] - centre).T) > R * 0.8]
+        q = np.concatenate([[centre - out * R, centre, centre + (rest[0] - centre) / np.hypot(*(rest[0] - centre)) * R], rest])
+        run = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(q, axis=0).T))])
+        s = np.arange(0, run[-1], 1.0)
+        q = np.stack([np.interp(s, run, q[:, k]) for k in (0, 1)], 1)
+        side = np.gradient(q, axis=0)[:, ::-1] * [-1, 1]
+        side /= np.linalg.norm(side, axis=1)[:, None]
+        sway = noise(s, s * 0 + wide * 91, 26, 81, 2) * 3.2 * step(R * 2, R * 2 + 25, s)
+        q = q + side * sway[:, None]
+        # Round the houses, not through them
+        for _ in range(60):
+            for hx, hy, r in homes:
+                o = q - [hx, hy]
+                l = np.hypot(*o.T)
+                on = l < r
+                if on.any():
+                    i = np.flatnonzero(on)
+                    # All of the bend goes past on the same side
+                    way = np.sign(np.sum(o[i] * side[i], 1).sum()) or 1
+                    q[i] += side[i] * (way * np.minimum(r - l[i], 0.6))[:, None]
+            q[1:-1] = q[1:-1] * 0.5 + (q[:-2] + q[2:]) * 0.25
+        for _ in range(3):
+            q[1:-1] = q[1:-1] * 0.5 + (q[:-2] + q[2:]) * 0.25
+        ground = sample(soft, q[:, 0], q[:, 1], d)
+        steep = np.clip(-np.gradient(cv2.GaussianBlur(ground.astype(F)[:, None], (1, 0), 0, sigmaY=6)[:, 0]), 0.01, 1.2)
+        zs, now, since, room = np.empty(len(q)), level, 0.0, 5.0
+        for i in range(len(q)):
+            want = float(ground[i]) - 0.40
+            # Little pools and drops no higher than a step; between them the water slides down with the slope
+            if s[i] > 2 * R and (since > room and want < now - 0.12 or want < now - 0.55):
+                now, since, room = want, 0.0, rng.uniform(2.5, 8)
+            since += 1
+            now = max(now - (0.012 if s[i] < 2 * R else 0.012 + 0.6 * max(steep[i] - 0.05, 0)), SEA)
+            zs[i] = now = min(now, zs[i - 1]) if i else now
+            if now <= SEA and s[i] > 2 * R:
+                break
+        # A little way on under the lake
+        m = min(i + 12, len(q))
+        zs[i:m] = SEA
+        q, zs, s, steep = q[:m], zs[:m], s[:m], steep[:m]
+        w = (wide * 0.26 + 1.0) * (1 + 0.28 * noise(s, s * 0 + 5, 11, 82, 2))
+        basin = np.sqrt(np.clip(1 - ((s - R) / R) ** 2, 0, 1)) * R
+        w = np.maximum(w * step(R, R * 2, s), basin)
+        deep = np.where(s < 2 * R, 0.6 + 1.3 * basin / R, 0.55)
+        ways[name] = np.stack([q[:, 0], q[:, 1], zs, w, deep, steep, s], 1)
+        info['found'].append(dict(name=name, top=[*map(float, lip), top], foot=[*map(float, lip + out * land), level], out=[*map(float, out)], land=float(land), pool=[*map(float, centre), float(R)], wide=wide))
+        say(f'{name}: falls {top - level:.0f} m into a pool, then {len(q)} m of stream, {int((np.diff(zs) < -0.15).sum())} steps')
+    for grid, g in H.items():
+        n, d = GRIDS[grid]
+        x0 = (-n / 2 + 0.5) * d
+        near, lev, bed = np.full((n, n), 9, F), np.zeros((n, n), F), np.zeros((n, n), F)
+        for way in ways.values():
+            for px, py, z, w, deep in way[:, :5]:
+                w = max(w, 1.3 * d)
+                R = int(np.ceil(w * 3.2 / d)) + 1
+                i, j = int(round((px - x0) / d)), int(round((py - x0) / d))
+                if not (R < i < n - R - 1 and R < j < n - R - 1):
+                    continue
+                sl = np.s_[j - R:j + R + 1, i - R:i + R + 1]
+                oy, ox = np.mgrid[j - R:j + R + 1, i - R:i + R + 1]
+                q = (np.hypot(ox * d + x0 - px, oy * d + x0 - py) / w).astype(F)
+                on = q < near[sl]
+                near[sl] = np.where(on, q, near[sl])
+                lev[sl] = np.where(on, z, lev[sl])
+                bed[sl] = np.where(on, deep, bed[sl])
+        dug = np.where(near < 1, lev - bed * (1 - near ** 2), lev + 0.16 * (near - 1))
+        # Banks come down to the water; where the ground is lower, it is built up more gently
+        mix = np.where(g > lev, step(2.0, 1.0, near), step(3.1, 1.25, near)) * (near < 8)
+        # Under the lake its own bed is deep enough
+        mix = np.where((lev <= SEA + 0.02) & (g < SEA - 0.3), 0, mix)
+        np.save(OUT / f'{grid}.npy', (g * (1 - mix) + dug * mix).astype(F))
+        np.save(OUT / f'wade_{grid}.npy', near)
+    np.savez(OUT / 'ways.npz', **ways)
     (OUT / 'places.json').write_text(json.dumps(info))
+
+
+def cards(P, across, up, wide, high, *more):
+    """Upright cards centred at P. more: pairs of numbers each card's four corners share."""
+    k = len(P)
+    cu, cv_ = np.array([0, 1, 1, 0.0]), np.array([0, 0, 1, 1.0])
+    pts = P[:, None] + across[:, None] * ((cu - 0.5)[None, :, None] * wide[:, None, None]) + up * ((cv_ - 0.5)[None, :, None] * high[:, None, None])
+    uv = [np.tile(np.stack([cu, cv_], 1), (k, 1))] + [np.repeat(np.stack(np.broadcast_arrays(*m), -1).reshape(k, 2), 4, 0) for m in more]
+    i = np.arange(k)[:, None] * 4
+    return pts.reshape(-1, 3), uv, np.concatenate([i + [0, 1, 2], i + [0, 2, 3]])
+
+
+def water(mesh):
+    """The falls, the mist they raise, and the streams that carry them to the lake."""
+    rng = np.random.default_rng(78)
+    info, ways = json.loads((OUT / 'places.json').read_text()), np.load(OUT / 'ways.npz')
+    walls = json.loads((OUT / 'cliffs.json').read_text())
+    h, d = np.load(OUT / 'near.npy'), GRIDS['near'][1]
+    up, placed = np.array([0, 0, 1.0]), {}
+    for f in info['found']:
+        name, wide, lip, top = f['name'], f['wide'] * 1.5, np.array(f['top'][:2]), f['top'][2]
+        out, land, level = np.array(f['out']), f['land'], f['foot'][2]
+        side, high = np.array([-out[1], out[0]]), top - level
+        mid = lip + out * land * 0.5
+        # How far the rock stands out below the lip, at each metre of the way down
+        far = np.arange(0, land + 14, 0.5)
+        line = lip + out * far[:, None]
+        wall = np.minimum.accumulate(sample(h, line[:, 0], line[:, 1], d))
+        down = np.arange(0, high + 1, 1.0)
+        rock = np.array([far[max(np.searchsorted(-wall, -(top - q)) - 1, 0)] for q in down])
+        for k, (mx, my, _) in walls.items():
+            if '_near_' in k and max(abs(mx - mid[0]), abs(my - mid[1])) < 1100:
+                p = glb.points(mesh / f'{k}.glb')
+                q = p[:, :2] + [mx, my] - lip
+                a, b, c = q @ out, q @ side, top - (p[:, 2] + droop(p[:, 0] + mx, p[:, 1] + my))
+                on = (np.abs(b) < wide * 0.6) & (a > -3) & (a < land + 10) & (c > 1) & (c < high)
+                np.maximum.at(rock, c[on].astype(int), a[on])
+        rock = np.maximum.accumulate(rock)
+        # It springs clear, strikes whatever stands in its way, and goes on from there
+        away = np.minimum(np.maximum(leap(down), rock + 1.0), land + 6)
+        away = np.maximum(away, cv2.GaussianBlur(away.astype(F)[:, None], (1, 0), 0, sigmaY=5)[:, 0])
+        lead = lambda q: np.interp(q, down, away)
+        spread = lambda q: wide * (0.75 + 0.95 * (q / high) ** 0.75)
+        place = lambda q, u: np.stack([*(lip + out * lead(q)[..., None] + side * (u * spread(q) / 2)[..., None]).T], -1)
+        parts = []
+        # A sheet at the lip, which tears as it drops
+        t = np.linspace(0, 1, int(high / 2.5) + 2)
+        u = np.linspace(-1, 1, 13)
+        for s in range(2):
+            q = np.maximum(t * high * 0.9, 0)
+            c = lip + out * (lead(q) + 0.5 + 0.8 * s)[:, None]
+            P = c[:, None] + side * (u[None, :, None] * (spread(q) * (0.42 + 0.1 * s))[:, None, None]) + out * ((1 - u ** 2) * (0.7 + s))[None, :, None]
+            Z = np.broadcast_to((top + 0.4 - q)[:, None], P.shape[:2]) - droop(P[..., 0], P[..., 1])
+            i = (np.arange(len(t) - 1)[:, None] * 13 + np.arange(12)).ravel()
+            tri = np.concatenate([np.stack([i, i + 1, i + 14], 1), np.stack([i, i + 14, i + 13], 1)])
+            uv = np.stack(np.broadcast_arrays(u[None] * 0.5 + 0.5, q[:, None]), -1).reshape(-1, 2)
+            uv2 = np.stack(np.broadcast_arrays(t[:, None], np.full((1, 13), s / 3 + 0.05)), -1).reshape(-1, 2)
+            zero = np.zeros_like(uv)
+            Q = np.concatenate([P, Z[..., None]], -1).reshape(-1, 3)
+            parts.append(('fall', Q, np.tile([*out, 0.25], (len(Q), 1)), [uv, uv2, zero, zero], tri))
+        # Comets of white water. Each card carries its water only as far as the next card's place, then takes up the one behind
+        beat = 0.42
+        times = np.arange(0, 60, beat)
+        times = times[drop(times) < high + 4]
+        deep = np.minimum(drop(times), high)
+        for lane in range(int(wide * 2.4) + 14):
+            u0, w0 = rng.uniform(-1, 1), rng.uniform(0, 6.28)
+            # The lane's number is also its place across the fall, so neighbours can fall together
+            seed = u0 * 0.5 + 0.5
+            u = np.clip(u0 * 0.9 + 0.30 * np.sin(deep / 47 + u0 * 2) * (deep / high) + 0.12 * np.sin(deep / 23 + w0), -1.25, 1.25)
+            p = place(deep, u) + out * (rng.normal(0.6, 1.3) * (0.25 + deep / high))[:, None]
+            p = np.concatenate([p, (top + 0.2 - deep)[:, None] - droop(p[:, 0], p[:, 1])[:, None]], 1)
+            v = np.diff(p, axis=0)
+            p, k = p[:-1], len(p) - 1
+            part = deep[:-1] / high
+            yaw = rng.uniform(-0.7, 0.7)
+            a = np.tile([*(side * np.cos(yaw) + out * np.sin(yaw)), 0], (k, 1))
+            size = wide * (0.26 + 0.50 * part) * rng.uniform(0.7, 1.35)
+            pts, uv, tri = cards(p, a, up, size, -v[:, 2] * 1.9 + size * 0.9 + 0.6, (np.full(k, seed), np.arange(k)), (v[:, 0], v[:, 1]), (v[:, 2], part))
+            parts.append(('plume', pts, np.tile([*out, 0.35], (len(pts), 1)), uv, tri))
+        # Mist: puffs that are born where the water strikes, swell, drift outward and thin away
+        power = np.clip(high / 250, 0.5, 1.5)
+        foot = lip + out * lead(np.array(high))
+        k = 64
+        born = np.stack([rng.normal(0, 1, k) * wide * 0.7, rng.uniform(-1, 1, k) * wide * 0.3 + 1, rng.uniform(0, 1, k) ** 2 * 26 * power], 1)
+        aloft = rng.random(k) < 0.35
+        born[:, 2] = np.where(aloft, rng.uniform(0.05, 0.5, k) * high, born[:, 2])
+        p = foot + side * born[:, :1] + out * born[:, 1:2]
+        p[aloft] = place(high - born[aloft, 2], rng.uniform(-1, 1, aloft.sum()))
+        p = np.concatenate([p, (level + 0.8 + born[:, 2])[:, None] - droop(p[:, 0], p[:, 1])[:, None]], 1)
+        a = rng.uniform(-1.1, 1.1, k)
+        speed = rng.uniform(1.2, 4.2, k) * power * np.where(aloft, 0.5, 1)
+        vel = out * (np.cos(a) * speed)[:, None] + side * (np.sin(a) * speed)[:, None]
+        pts, uv, tri = cards(p, np.tile([1.0, 0, 0], (k, 1)), up, np.ones(k), np.ones(k), (rng.random(k), rng.uniform(7, 13, k)), (vel[:, 0], vel[:, 1]), (np.where(aloft, -1.5, rng.uniform(0.3, 1.8, k)), rng.uniform(13, 26, k) * power))
+        parts.append(('mist', pts, np.tile([*out, 0.6], (len(pts), 1)), uv, tri))
+        m = [*(lip + out * land * 0.5), 0]
+        glb.write(mesh / f'Fall_{name}.glb', [(q[0], q[1] - m, *q[2:]) for q in join(parts)])
+        placed[f'Fall_{name}'] = (float(m[0]), float(m[1]), 0.0)
+        # The stream. Its second coordinate counts the seconds the water has been under way, so patterns ride along without tearing
+        x, y, zs, w, _, _, s = ways[name].T
+        t = np.gradient(np.stack([x, y], 1), axis=0)
+        t /= np.linalg.norm(t, axis=1)[:, None]
+        nrm = np.stack([-t[:, 1], t[:, 0]], 1)
+        smooth = lambda v, k: cv2.GaussianBlur(v.astype(F)[:, None], (1, 0), 0, sigmaY=k)[:, 0]
+        zs = np.minimum(smooth(zs, 0.7), zs + 0.10)
+        fall = np.clip(-np.gradient(smooth(zs, 0.8)), 0, 2)
+        R = f['pool'][2]
+        churn = np.maximum(np.exp(-((s - R * 0.75) / (R * 0.65)) ** 2), np.clip(smooth(np.concatenate([[0], -np.diff(zs)]), 1.2) * 2.4 - 0.05, 0, 1))
+        speed = 0.7 + 2.6 * np.sqrt(fall)
+        u = np.linspace(-1, 1, 11)
+        P = np.stack([x, y], 1)[:, None] + nrm[:, None] * (u[None, :, None] * (np.maximum(w, 0.4) * 1.32)[:, None, None])
+        Z = np.broadcast_to(zs[:, None], P.shape[:2]) - droop(P[..., 0], P[..., 1])
+        Q = np.concatenate([P, Z[..., None]], -1).reshape(-1, 3)
+        i = (np.arange(len(s) - 1)[:, None] * 11 + np.arange(10)).ravel()
+        tri = np.concatenate([np.stack([i, i + 12, i + 1], 1), np.stack([i, i + 11, i + 12], 1)])
+        under = np.concatenate([[0], np.cumsum(1 / speed[1:])])
+        pair = lambda a, b: np.stack(np.broadcast_arrays(a, b), -1).reshape(-1, 2)
+        uv = [pair(u[None] * 0.5 + 0.5, under[:, None]), pair(fall[:, None], np.broadcast_to(churn[:, None], (len(s), 11))), pair((w[:, None] * 1.32), np.broadcast_to(speed[:, None], (len(s), 11)))]
+        n = np.gradient(Z.astype(float), axis=0)
+        N = np.stack([-t[:, None, 0] * n, -t[:, None, 1] * n, np.ones_like(n)], -1).reshape(-1, 3)
+        N /= np.linalg.norm(N, axis=1)[:, None]
+        glb.write(mesh / f'Brook_{name}.glb', [('brook', Q - m, N, uv, tri)])
+        placed[f'Brook_{name}'] = (float(m[0]), float(m[1]), 0.0)
+        say(f'{name}: {sum(len(q[4]) for q in parts)} triangles of falling water, {len(tri)} of stream')
     return placed
+
+
+def join(parts):
+    """Gathers pieces of one material into one."""
+    out = []
+    for m in dict.fromkeys(q[0] for q in parts):
+        mine, at, tris = [q for q in parts if q[0] == m], 0, []
+        for q in mine:
+            tris.append(q[4] + at)
+            at += len(q[1])
+        out.append((m, np.concatenate([q[1] for q in mine]), np.concatenate([q[2] for q in mine]), [np.concatenate([q[3][k] for q in mine]) for k in range(len(mine[0][3]))], np.concatenate(tris)))
+    return out
 
 
 def cragginess(grid):
@@ -678,13 +853,7 @@ def masks():
             w = w * (1 - glade * step(0.02, 0.40, noise(x, y, 85, 208, 3))) * (1 - clearings(x, y, track))
         wet = np.zeros_like(h)
         if grid in ('near', 'home'):
-            for f in OUT.parent.joinpath('land').glob('Brook_*.glb'):
-                p = np.load(OUT / f'{f.stem}.npy')
-                for a, b in p[::2]:
-                    i, j, k = int(a / d + n / 2), int(b / d + n / 2), int(16 / d)
-                    if k < i < n - k and k < j < n - k:
-                        sl = np.s_[j - k:j + k, i - k:i + k]
-                        wet[sl] = np.maximum(wet[sl], step(11, 2.5, np.hypot(x[sl] - a, y[sl] - b)))
+            wet = step(1.9, 1.2, np.load(OUT / f'wade_{grid}.npy'))
         meadow = step(0.75, 0.35, steep) * step(SEA + 0.7, SEA + 2.0, h) * (0.6 + 0.4 * step(-0.4, 0.4, noise(x, y, 60, 210, 4)))
         img = np.stack([byte(v) for v in (w, track, wet, meadow)], -1)
         # OpenCV writes blue first, so the game reads wet, path, woods, meadow; rows run north to south, as Unreal's Y does
@@ -732,7 +901,7 @@ def scatter():
     # What has been built, and the room it needs
     room = dict(House0=7.5, House1=6.5, House2=7.5, Windmill=8, Arch=5, Doric=1.5, DoricBroken=1.5, ColumnDrum=1.2, Boat=0)
     built = [(i['at'][0], i['at'][1], room.get(i['mesh'], 1.5) * max(i['scale'][0], 0.8)) for i in json.loads((OUT.parent / 'lands.json').read_text()) if i['mesh'] in room] if (OUT.parent / 'lands.json').exists() else []
-    taken = np.zeros((2048, 2048), F)
+    taken, wade = np.zeros((2048, 2048), F), np.load(OUT / 'wade_near.npy')
     X, Y = coords('home')
     for bx, by, r in built:
         i, j, k = int(bx / 0.75 + 1024), int(by / 0.75 + 1024), int(r / 0.75) + 5
@@ -747,7 +916,7 @@ def scatter():
         i = np.maximum(np.abs(x), np.abs(y)) < 758
         t = np.zeros(x.shape)
         t[i] = sample(taken, x[i], y[i], 0.75)
-        return 1 - t
+        return (1 - t) * step(1.15, 1.7, sample(wade, x, y, 2.0))
 
     def jitter(gap, reach, middle=(0, 0)):
         a = np.arange(-reach, reach, gap)
@@ -760,7 +929,10 @@ def scatter():
             return
         d = lambda k: np.where(np.maximum(np.abs(x), np.abs(y)) < 758, 0.75, 2.0) if not grid else GRIDS[grid][1]
         z = read('h', x, y, grid) - sink * scale - droop(x, y)
-        a, b = read('gx', x, y, grid) / d(0) * lean, read('gy', x, y, grid) / d(0) * lean
+        a, b = read('gx', x, y, grid) / d(0), read('gy', x, y, grid) / d(0)
+        # On a slope a thing must stand deeper, or its lower side hangs in the air
+        z = z - np.minimum(np.hypot(a, b), 1.2) * (1 - 0.7 * lean) * scale * (1.3 if kind.startswith('Boulder') else 0.35 if kind.startswith(('Mossy', 'Log', 'Roots', 'Stump')) else 0.22)
+        a, b = a * lean, b * lean
         spin = rng.uniform(0, 360, x.size) if spin is None else spin
         row = np.stack([x, y, z, spin, scale, a, b], 1).astype(F)
         out[kind] = np.concatenate([out[kind], row]) if kind in out else row
@@ -822,7 +994,7 @@ def scatter():
     out_ = np.maximum(np.abs(x), np.abs(y)) > 1300
     x, y = x[out_], y[out_]
     w = read('woods', x, y, 'near')
-    on = (rng.random(x.size) < w * 0.85) & (read('h', x, y, 'near') > SEA + 1.0)
+    on = (rng.random(x.size) < w * 0.85 * free(x, y)) & (read('h', x, y, 'near') > SEA + 1.0)
     trees(x[on], y[on], w[on], 1)
     # An avenue of cypress from the terrace toward the temples, and round pairs at the door
     row = []
@@ -871,6 +1043,33 @@ def scatter():
     small = size < 1.15
     share([f'Mossy{i}' for i in range(8)], x[small], y[small], size[small] * 0.95, sink=0.08, lean=0.8)
     share(('Boulder0', 'Boulder1', 'Boulder2'), x[~small], y[~small], size[~small], sink=0.18, lean=0.5)
+
+    # Stones in and beside the streams, thickest where they tumble, and blocks about the pools
+    for way in np.load(OUT / 'ways.npz').values():
+        px, py, zs, w, _, steep, s = way.T
+        many = rng.poisson(0.55 + 1.1 * steep, len(way)) * (zs > SEA + 0.3)
+        i = np.repeat(np.arange(len(way)), many)
+        a = rng.uniform(0, 2 * np.pi, i.size)
+        r = w[i] * rng.choice([1, 1, 1, 0.55], i.size) * rng.uniform(0.85, 1.7, i.size)
+        x, y, size = px[i] + np.cos(a) * r, py[i] + np.sin(a) * r, 0.35 + rng.pareto(2.4, i.size).clip(0, 3) * 0.8
+        big = size > 1.25
+        share([f'Mossy{k}' for k in range(8)], x[~big], y[~big], size[~big], sink=0.10, lean=0.8)
+        share(('Boulder0', 'Boulder1', 'Boulder2'), x[big], y[big], size[big] * 0.62, sink=0.30, lean=0.3)
+
+    # Stepping stones where a path meets a stream
+    for p in info['paths'].values():
+        p = np.array(p)
+        t = np.arange(0, 2 * len(p) - 2, 0.8) / 2
+        p = np.stack([np.interp(t, np.arange(len(p)), p[:, k]) for k in (0, 1)], 1)
+        for way in np.load(OUT / 'ways.npz').values():
+            q = np.hypot(p[:, None, 0] - way[None, :, 0], p[:, None, 1] - way[None, :, 1])
+            i, on = q.argmin(1), q.min(1)
+            m = (on < way[i, 3] * 1.05) & (way[i, 2] > SEA + 0.2)
+            if m.any():
+                keep('Mossy4', p[m, 0], p[m, 1], np.full(m.sum(), 0.85))
+                # Level tops, a hand above the water
+                out['Mossy4'][-m.sum():, 2] = way[i[m], 2] - 0.34 - droop(p[m, 0], p[m, 1])
+                out['Mossy4'][-m.sum():, 5:] = 0
 
     # Beds of grass, flowers and forest floor, edge to edge where people walk
     x, y = jitter(2.15, 640)
@@ -949,5 +1148,5 @@ def pack():
 
 
 if __name__ == '__main__':
-    for what in [a for a in sys.argv[1:] if a != 'closer'] or ['shape', 'cliffs', 'tiles', 'masks', 'scatter', 'pack']:
+    for what in [a for a in sys.argv[1:] if a != 'closer'] or ['shape', 'brooks', 'cliffs', 'tiles', 'masks', 'scatter', 'pack']:
         globals()[what]()

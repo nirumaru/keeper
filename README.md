@@ -12,7 +12,8 @@ next.
 
 Bronze doors open on Yosemite Valley, drowned to make a fjord. The library stands on a wooded point in the
 lake, facing the 900 m wall of El Capitan. The land is the real one, measured by the US Geological Survey:
-the last kilometre and a half to 75 cm, and 98 km of mountains and coast beyond it. Waterfalls, forests
+the last kilometre and a half to 75 cm, and 98 km of mountains and coast beyond it. Four waterfalls drop
+into pools and run down to the lake as streams, one of them through the village. Forests
 and meadows stand where the aerial photographs show them. The lands of the Muses are gathered round the library,
 most of them a few minutes' walk away:
 
@@ -39,9 +40,9 @@ blender -b --factory-startup --python art/mnemon.py             # his cloak is d
 python art/fetch.py                                             # downloads the land, photographs and scans, about 3.5 GB
 python art/scans.py                                             # turns the scanned plants and rocks into models
 python art/plants.py
-python art/terrain.py shape cliffs tiles masks                  # needs Visual Studio's C compiler
+python art/terrain.py shape                                     # needs Visual Studio's C compiler
 blender -b --factory-startup --python art/lands.py
-python art/terrain.py scatter pack
+python art/terrain.py brooks cliffs tiles masks scatter pack    # the streams go round the houses
 sh game/Scripts/run.sh textures,meshes,materials,scenery        # needs Unreal 5.8
 sh game/Scripts/run.sh land
 sh game/Scripts/run.sh dressing                                 # these two need much memory: set KEEPER_ONLY to do a few models at a time
@@ -49,7 +50,8 @@ sh game/Scripts/run.sh visitor,mnemon,level
 ```
 
 Then open `game/Keeper.uproject`. The mouse looks, W A S D walks, Shift goes faster, Space jumps, F takes
-wing and lands again, and the wheel zooms. In the air, Space rises and Left Ctrl sinks. Esc shows the pointer
+wing and lands again, and the wheel zooms. In the air and in water, Space rises and Left Ctrl
+sinks; swimmers can also look down and go forward to dive. Esc shows the pointer
 and the settings: mouse sensitivity, and flying speed along and up and down, which are remembered.
 Unreal's cache is set to `D:/UnrealCache` in `game/Config/DefaultEngine.ini`; change it to suit your disk.
 
